@@ -8,6 +8,7 @@ import pytest
 from pytest import param
 
 import api
+from helpers import err_no_such_path
 
 MOTU_URL = "/api/v1/motu"
 MIX_URL = f"{MOTU_URL}/mix"
@@ -39,7 +40,6 @@ UNKNOWN_MUTE_URL = f"{MOTU_URL}/{UNKNOWN_MUTE_PATH}"
 EQ_GAIN_SPEC_URL = f"{MOTU_URL}/{EQ_GAIN_SPEC_PATH}"
 
 ERR_NOT_FOUND = "The requested URL was not found on the server."
-ERR_NO_SUCH_PATH_PREFIX = "No such MOTU path: mix/"
 ERR_NOT_AN_OBJECT = (
     "Request body must be a JSON object (Content-Type: application/json)"
 )
@@ -228,59 +228,50 @@ async def test_post(client, store, url, body, response, stored):
 
 
 @pytest.mark.parametrize(
-    ("method", "url", "body", "status", "message"),
+    ("method", "url", "body", "path"),
     [
-        # Unknown paths and routes
-        param(
-            "GET",
-            UNKNOWN_MUTE_URL,
-            None,
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
-            id="get-unknown",
-        ),
-        param(
-            "GET",
-            f"{MIX_URL}/chan/0",
-            None,
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
-            id="get-strip",
-        ),
-        param(
-            "GET",
-            f"{MUTE_URL}/",
-            None,
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
-            id="get-trailing-slash",
-        ),
+        param("GET", UNKNOWN_MUTE_URL, None, UNKNOWN_MUTE_PATH, id="get-unknown"),
+        param("GET", f"{MIX_URL}/chan/0", None, "mix/chan/0", id="get-strip"),
+        # The echoed path keeps the trailing slash from the URL.
+        param("GET", f"{MUTE_URL}/", None, f"{MUTE_PATH}/", id="get-trailing-slash"),
         param(
             "GET",
             f"{MIX_URL}/aux/0/comp/enable",
             None,
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
+            "mix/aux/0/comp/enable",
             id="get-missing-section",
         ),
-        param("GET", MIX_URL, None, 404, ERR_NOT_FOUND, id="get-mix-root"),
-        param("GET", "/api/nope", None, 404, ERR_NOT_FOUND, id="get-api-unknown"),
         param(
             "PUT",
             UNKNOWN_MUTE_URL,
             {"value": True},
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
+            UNKNOWN_MUTE_PATH,
             id="put-unknown",
         ),
+        # POST .../toggle is not a sub-route; /toggle is echoed as part of the path.
         param(
             "POST",
             f"{MUTE_URL}/toggle",
             None,
-            404,
-            ERR_NO_SUCH_PATH_PREFIX,
+            f"{MUTE_PATH}/toggle",
             id="post-unknown",
         ),
+    ],
+)
+async def test_errors_unknown_path(client, store, method, url, body, path):
+    assert await request(client, method, url, body) == (
+        404,
+        {"error": err_no_such_path(path)},
+    )
+    assert not store.writes
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body", "status", "message"),
+    [
+        # Unknown routes
+        param("GET", MIX_URL, None, 404, ERR_NOT_FOUND, id="get-mix-root"),
+        param("GET", "/api/nope", None, 404, ERR_NOT_FOUND, id="get-api-unknown"),
         # Scales
         param("GET", f"{SEND_URL}?scale=", None, 400, ERR_SCALES, id="get-empty-scale"),
         param(

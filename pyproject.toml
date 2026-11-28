@@ -22,7 +22,7 @@ dev = [
 ]
 
 [tool.ruff]
-src = ["src"]
+src = ["src", "tests"]
 line-length = 88
 
 [tool.ruff.lint]

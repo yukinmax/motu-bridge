@@ -9,6 +9,7 @@ from pytest import param
 
 import binding
 import mixer
+from helpers import err_no_such_path
 from motu import DEVICE_DECIMALS
 
 # FADER_TAPER puts silence at 0, -30 dB at 125, 0 dB at 750 and +12 dB at 1000.
@@ -29,8 +30,8 @@ PEAK_PATH = "mix/chan/0/comp/peak"
 FORMAT_PATH = "mix/chan/0/config/format"
 EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
 MUTE_SPEC_PATH = "mix/ctrls/matrix/mute"
-ERR_NO_SUCH_PATH = f"No such MOTU path: {UNKNOWN_MUTE_PATH}"
 ERR_SCALES = "'scale' must be one of: linear, db, fader"
+
 
 # ---------------------------------------------------------------------------
 # Levels
@@ -492,7 +493,7 @@ async def test_service_forwards_origin(store, service, operation, args, kwargs, 
             "read",
             (UNKNOWN_MUTE_PATH,),
             mixer.NotFound,
-            ERR_NO_SUCH_PATH,
+            err_no_such_path(UNKNOWN_MUTE_PATH),
             id="read-unknown",
         ),
         param(
@@ -537,7 +538,7 @@ async def test_service_forwards_origin(store, service, operation, args, kwargs, 
             "write",
             (UNKNOWN_MUTE_PATH, True),
             mixer.NotFound,
-            ERR_NO_SUCH_PATH,
+            err_no_such_path(UNKNOWN_MUTE_PATH),
             id="write-unknown",
         ),
         param(
@@ -579,7 +580,7 @@ async def test_service_forwards_origin(store, service, operation, args, kwargs, 
             "toggle",
             (UNKNOWN_MUTE_PATH,),
             mixer.NotFound,
-            ERR_NO_SUCH_PATH,
+            err_no_such_path(UNKNOWN_MUTE_PATH),
             id="toggle-unknown",
         ),
     ],
