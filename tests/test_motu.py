@@ -7,8 +7,9 @@ from pytest import param
 
 import motu
 
-MUTE = "mix/chan/0/matrix/mute"
-GAIN = "mix/chan/0/eq/mid1/gain"
+MUTE_PATH = "mix/chan/0/matrix/mute"
+EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
+METER_PATH = "mix/level"
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
 
 
@@ -104,19 +105,19 @@ async def test_http_client_request(statuses, result, etags_sent):
 
 
 async def test_datastore_set_patches_and_notifies(datastore, http, recorder):
-    assert await datastore.set(MUTE, 1.0, origin="7") == 1.0
+    assert await datastore.set(MUTE_PATH, 1.0, origin="7") == 1.0
     assert http.requests == [
         {
             "url": "http://motu:80/datastore",
             "params": {"client": datastore.client_id},
             "method": "PATCH",
-            "data": b'json={"mix/chan/0/matrix/mute": 1.0}',
+            "data": f'json={{"{MUTE_PATH}": 1.0}}'.encode(),
             "retries": 0,
             "attempt_timeout": 2,
         }
     ]
-    assert datastore.data == {MUTE: 1.0}
-    assert recorder.changes == [({MUTE: 1.0}, "datastore", "7")]
+    assert datastore.data == {MUTE_PATH: 1.0}
+    assert recorder.changes == [({MUTE_PATH: 1.0}, "datastore", "7")]
 
 
 @pytest.mark.parametrize(
@@ -140,15 +141,15 @@ def test_device_value(value, stored):
 
 async def test_datastore_set_stores_the_device_value(datastore, http, recorder):
     """The write, the local copy and the change carry what the MOTU stores."""
-    assert await datastore.set(GAIN, 27.000161, origin="7") == 27.00016
-    assert http.requests[0]["data"] == b'json={"mix/chan/0/eq/mid1/gain": 27.00016}'
-    assert datastore.data == {GAIN: 27.00016}
-    assert recorder.changes == [({GAIN: 27.00016}, "datastore", "7")]
+    assert await datastore.set(EQ_GAIN_PATH, 27.000161, origin="7") == 27.00016
+    assert http.requests[0]["data"] == f'json={{"{EQ_GAIN_PATH}": 27.00016}}'.encode()
+    assert datastore.data == {EQ_GAIN_PATH: 27.00016}
+    assert recorder.changes == [({EQ_GAIN_PATH: 27.00016}, "datastore", "7")]
 
 
 async def test_datastore_set_rejected(datastore, http, recorder):
     http.responses = [None]
-    assert await datastore.set(MUTE, 1.0) is None
+    assert await datastore.set(MUTE_PATH, 1.0) is None
     assert datastore.data == {}
     assert recorder.changes == []
 
@@ -182,16 +183,16 @@ async def test_datastore_refresh_failure_drops_the_etag(datastore, http):
 def test_meters_peaks_and_previous_levels(meters):
     """Peaks are each channel's maximum over the level slots. current_index
     follows the slot in the latest diff; previous_levels is the slot before it."""
-    meters.data = {"mix/level/0": [1, 9, 0], "mix/level/1": [5, 2, 0]}
-    assert meters._update_peaks() == {"mix/level/peaks": [5, 9, 0]}
+    meters.data = {f"{METER_PATH}/0": [1, 9, 0], f"{METER_PATH}/1": [5, 2, 0]}
+    assert meters._update_peaks() == {f"{METER_PATH}/peaks": [5, 9, 0]}
     assert meters.previous_levels is None
-    meters._set_current_index({"mix/level/peaks": [], "mix/level/1": [5, 2, 0]})
+    meters._set_current_index({f"{METER_PATH}/peaks": [], f"{METER_PATH}/1": [5, 2, 0]})
     assert meters.current_index == 1
     assert meters.previous_levels == [1, 9, 0]
 
 
 def test_meters_previous_levels_wrap(meters):
-    meters.data = {f"mix/level/{motu.METER_SLOTS - 1}": [7]}
+    meters.data = {f"{METER_PATH}/{motu.METER_SLOTS - 1}": [7]}
     meters.current_index = 0
     assert meters.previous_levels == [7]
 
@@ -200,9 +201,9 @@ def test_meters_previous_levels_wrap(meters):
     ("data", "idle"),
     [
         param({}, False, id="no-peaks"),
-        param({"mix/level/peaks": []}, False, id="empty"),
-        param({"mix/level/peaks": [0, 0]}, True, id="silent"),
-        param({"mix/level/peaks": [0, 3]}, False, id="signal"),
+        param({f"{METER_PATH}/peaks": []}, False, id="empty"),
+        param({f"{METER_PATH}/peaks": [0, 0]}, True, id="silent"),
+        param({f"{METER_PATH}/peaks": [0, 3]}, False, id="signal"),
     ],
 )
 def test_meters_idle(meters, data, idle):
@@ -211,16 +212,16 @@ def test_meters_idle(meters, data, idle):
 
 
 async def test_meters_refresh_adds_peaks_and_notifies(meters, http, recorder):
-    http.responses = [_ok({"mix/level/0": [1, 2], "mix/level/1": [3, 0]})]
+    http.responses = [_ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]})]
     diff = await meters.refresh()
     assert diff == {
-        "mix/level/0": [1, 2],
-        "mix/level/1": [3, 0],
-        "mix/level/peaks": [3, 2],
+        f"{METER_PATH}/0": [1, 2],
+        f"{METER_PATH}/1": [3, 0],
+        f"{METER_PATH}/peaks": [3, 2],
     }
     assert meters.current_index == 0
     assert http.requests[0]["params"] == {
-        "meters": "mix/level",
+        "meters": METER_PATH,
         "client": meters.client_id,
     }
     assert recorder.changes == [(diff, "meters", None)]

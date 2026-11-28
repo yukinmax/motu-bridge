@@ -25,8 +25,8 @@ from feeds import FEED_DATASTORE, FEED_METERS, FEED_RAW_PANEL
 
 logger = logging.getLogger(__name__)
 
-# The MixerService level scale for panel fader positions (FADER_TAPER).
-FADER_SCALE = "fader"
+# The MixerService level scale name for panel fader positions.
+FADER_SCALE_NAME = "fader"
 
 OVERRIDE_PATH = "mix/monitor/0/override"
 OVERRIDE_BASE = 1024.0
@@ -37,13 +37,13 @@ MIN_DB = -120
 MAX_DB = 12
 
 # Panel raw ↔ MOTU dB.
-FADERS_RANGE_MAPPING = (
+FADER_RANGE_MAPPING = (
     (0, -math.inf),
     ((1, 5), (MIN_DB, -60)),
     ((5, 125), (-60, -30)),
     ((125, 1000), (-30, MAX_DB)),
 )
-METERS_RANGE_MAPPING = (
+METER_RANGE_MAPPING = (
     (0, -math.inf),
     ((1, 1000), (-60, MAX_DB)),
 )
@@ -93,11 +93,13 @@ class PiecewiseTaper:
         return int(_lerp(float(db), self._from_db))
 
 
-FADER_TAPER = PiecewiseTaper(FADERS_RANGE_MAPPING)
-METER_TAPER = PiecewiseTaper(METERS_RANGE_MAPPING)
+FADER_TAPER = PiecewiseTaper(FADER_RANGE_MAPPING)
+METER_TAPER = PiecewiseTaper(METER_RANGE_MAPPING)
+FADER_TAPER_SCALE = mixer.TaperedScale(FADER_TAPER)
+METER_TAPER_SCALE = mixer.TaperedScale(METER_TAPER)
 # MixerService level scales for the panel, by name, besides linear and db.
-SCALES: Mapping[str, mixer.LevelScale] = MappingProxyType(
-    {FADER_SCALE: mixer.TaperedScale(FADER_TAPER)}
+FADER_SCALES: Mapping[str, mixer.LevelScale] = MappingProxyType(
+    {FADER_SCALE_NAME: FADER_TAPER_SCALE}
 )
 
 
@@ -180,6 +182,9 @@ class _Map(Mapping):
 
 class ControlMap(_Map):
     """hwcid → BindingConfig (roles resolved once at load)."""
+
+    def __getitem__(self, key: str | int) -> BindingConfig:
+        return self._bindings[str(key)]
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Mapping[str, Any]]) -> ControlMap:
@@ -315,9 +320,11 @@ class MotuController:
                 return
             level = self._toggled_level(cfg)
             if level is not None:
-                await self._write(cfg.path, level, "linear", origin=str(hwcid))
+                await self._write(
+                    cfg.path, level, mixer.LINEAR_SCALE_NAME, origin=str(hwcid)
+                )
             return
-        await self._write(cfg.path, position, FADER_SCALE, origin=str(hwcid))
+        await self._write(cfg.path, position, FADER_SCALE_NAME, origin=str(hwcid))
 
     async def _handle_mute(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
         if v != "Down":
@@ -365,15 +372,15 @@ class PanelController:
         panel: raw_panel.RawPanel,
         datastore: mixer.Store,
         meters: motu.Meters,
-        fader_taper: mixer.DbTaper,
-        meter_taper: mixer.DbTaper,
+        fader_scale: mixer.LevelScale,
+        meter_scale: mixer.LevelScale,
     ) -> None:
         self._map = feedback_map
         self._panel = panel
         self._ds = datastore
         self._ms = meters
-        self._fader_scale = mixer.TaperedScale(fader_taper)
-        self._meter_scale = mixer.TaperedScale(meter_taper)
+        self._fader_scale = fader_scale
+        self._meter_scale = meter_scale
         self._meter_multipliers: dict[int, float] = {}
         self._silent_meters: set[int] = set()
         self._last_peaks = None
