@@ -28,7 +28,7 @@ UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
 PEAK_PATH = "mix/chan/0/comp/peak"
 FORMAT_PATH = "mix/chan/0/config/format"
 EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
-MUTE_CTRL_PATH = "mix/ctrls/matrix/mute"
+MUTE_SPEC_PATH = "mix/ctrls/matrix/mute"
 ERR_NO_SUCH_PATH = f"No such MOTU path: {UNKNOWN_MUTE_PATH}"
 ERR_SCALES = "'scale' must be one of: linear, db, fader"
 
@@ -334,7 +334,7 @@ GATE_CODEC = mixer.LevelCodec(0.0, 1.0, SEND_CODEC.scales)
         param(FORMAT_PATH, None, id="no-spec"),
         param("mix/monitor/0/solocount", None, id="section-missing"),
         param("mix/meterStripOrder", None, id="no-strip"),
-        param(MUTE_CTRL_PATH, None, id="spec-itself"),
+        param(MUTE_SPEC_PATH, None, id="spec-itself"),
     ],
 )
 def test_controls_get(store, path, codec):
@@ -361,7 +361,7 @@ def test_controls_get_caches_codecs_and_follows_the_store(store):
     value removed from the store is."""
     controls = mixer.Controls(store)
     controls.get(MUTE_PATH)
-    store.data[MUTE_CTRL_PATH] = "real:0:0:1"
+    store.data[MUTE_SPEC_PATH] = "real:0:0:1"
     assert controls.get(MUTE_PATH).codec == mixer.BoolCodec()
     del store.data[MUTE_PATH]
     assert controls.get(MUTE_PATH) is None

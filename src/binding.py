@@ -96,6 +96,7 @@ class PiecewiseTaper:
 FADER_TAPER = PiecewiseTaper(FADER_RANGE_MAPPING)
 METER_TAPER = PiecewiseTaper(METER_RANGE_MAPPING)
 FADER_TAPER_SCALE = mixer.TaperedScale(FADER_TAPER)
+METER_TAPER_SCALE = mixer.TaperedScale(METER_TAPER)
 # MixerService level scales for the panel, by name, besides linear and db.
 FADER_SCALES: Mapping[str, mixer.LevelScale] = MappingProxyType(
     {FADER_SCALE_NAME: FADER_TAPER_SCALE}
@@ -371,15 +372,15 @@ class PanelController:
         panel: raw_panel.RawPanel,
         datastore: mixer.Store,
         meters: motu.Meters,
-        fader_taper: mixer.DbTaper,
-        meter_taper: mixer.DbTaper,
+        fader_scale: mixer.LevelScale,
+        meter_scale: mixer.LevelScale,
     ) -> None:
         self._map = feedback_map
         self._panel = panel
         self._ds = datastore
         self._ms = meters
-        self._fader_scale = mixer.TaperedScale(fader_taper)
-        self._meter_scale = mixer.TaperedScale(meter_taper)
+        self._fader_scale = fader_scale
+        self._meter_scale = meter_scale
         self._meter_multipliers: dict[int, float] = {}
         self._silent_meters: set[int] = set()
         self._last_peaks = None

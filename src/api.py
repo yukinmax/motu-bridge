@@ -88,8 +88,8 @@ panel_controller = binding.PanelController(
     panel=skaarhoj_panel,
     datastore=motu_ds,
     meters=motu_ms,
-    fader_taper=binding.FADER_TAPER,
-    meter_taper=binding.METER_TAPER,
+    fader_scale=binding.FADER_TAPER_SCALE,
+    meter_scale=binding.METER_TAPER_SCALE,
 )
 
 skaarhoj_panel.set_change_handler(motu_controller)

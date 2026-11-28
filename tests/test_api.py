@@ -39,7 +39,7 @@ UNKNOWN_MUTE_URL = f"{MOTU_URL}/{UNKNOWN_MUTE_PATH}"
 EQ_GAIN_SPEC_URL = f"{MOTU_URL}/{EQ_GAIN_SPEC_PATH}"
 
 ERR_NOT_FOUND = "The requested URL was not found on the server."
-ERR_NO_SUCH_PATH = "No such MOTU path: mix/"
+ERR_NO_SUCH_PATH_PREFIX = "No such MOTU path: mix/"
 ERR_NOT_AN_OBJECT = (
     "Request body must be a JSON object (Content-Type: application/json)"
 )
@@ -236,19 +236,31 @@ async def test_post(client, store, url, body, response, stored):
             UNKNOWN_MUTE_URL,
             None,
             404,
-            ERR_NO_SUCH_PATH,
+            ERR_NO_SUCH_PATH_PREFIX,
             id="get-unknown",
         ),
-        param("GET", f"{MIX_URL}/chan/0", None, 404, ERR_NO_SUCH_PATH, id="get-strip"),
         param(
-            "GET", f"{MUTE_URL}/", None, 404, ERR_NO_SUCH_PATH, id="get-trailing-slash"
+            "GET",
+            f"{MIX_URL}/chan/0",
+            None,
+            404,
+            ERR_NO_SUCH_PATH_PREFIX,
+            id="get-strip",
+        ),
+        param(
+            "GET",
+            f"{MUTE_URL}/",
+            None,
+            404,
+            ERR_NO_SUCH_PATH_PREFIX,
+            id="get-trailing-slash",
         ),
         param(
             "GET",
             f"{MIX_URL}/aux/0/comp/enable",
             None,
             404,
-            ERR_NO_SUCH_PATH,
+            ERR_NO_SUCH_PATH_PREFIX,
             id="get-missing-section",
         ),
         param("GET", MIX_URL, None, 404, ERR_NOT_FOUND, id="get-mix-root"),
@@ -258,11 +270,16 @@ async def test_post(client, store, url, body, response, stored):
             UNKNOWN_MUTE_URL,
             {"value": True},
             404,
-            ERR_NO_SUCH_PATH,
+            ERR_NO_SUCH_PATH_PREFIX,
             id="put-unknown",
         ),
         param(
-            "POST", f"{MUTE_URL}/toggle", None, 404, ERR_NO_SUCH_PATH, id="post-unknown"
+            "POST",
+            f"{MUTE_URL}/toggle",
+            None,
+            404,
+            ERR_NO_SUCH_PATH_PREFIX,
+            id="post-unknown",
         ),
         # Scales
         param("GET", f"{SEND_URL}?scale=", None, 400, ERR_SCALES, id="get-empty-scale"),

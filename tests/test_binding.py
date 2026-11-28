@@ -165,7 +165,7 @@ CONTROLS = {
 def _panel_controller(
     feedback: dict, *, panel, datastore, http, meters_data: dict | None = None
 ) -> binding.PanelController:
-    """A PanelController with the default tapers and meters over http, loaded
+    """A PanelController with the default scales and meters over http, loaded
     with meters_data."""
     meters = motu.Meters(
         http, host="motu", port=80, refresh_timeout=None, refresh_retries=None
@@ -176,8 +176,8 @@ def _panel_controller(
         panel=panel,
         datastore=datastore,
         meters=meters,
-        fader_taper=binding.FADER_TAPER,
-        meter_taper=binding.METER_TAPER,
+        fader_scale=binding.FADER_TAPER_SCALE,
+        meter_scale=binding.METER_TAPER_SCALE,
     )
 
 
