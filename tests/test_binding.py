@@ -10,21 +10,22 @@ import mixer
 import motu
 from feeds import FEED_METERS
 
-SEND = "mix/chan/0/matrix/aux/0/send"
-MUTE = "mix/chan/0/matrix/mute"
-SOLO = "mix/chan/0/matrix/solo"
-OVERRIDE = "mix/monitor/0/override"
+SEND_PATH = "mix/chan/0/matrix/aux/0/send"
+MUTE_PATH = "mix/chan/0/matrix/mute"
+SOLO_PATH = "mix/chan/0/matrix/solo"
+OVERRIDE_PATH = binding.OVERRIDE_PATH
+METER_PATH = "mix/level"
 
 # Panel hwcids. Buttons get their feedback on the hwcid that controls them.
-FADER = 13
-DISPLAY = 29
-METER = 37
-DOWN = "63.4"
-LOUD_DOWN = "63.5"
-MUTE_BUTTON = 1
-SOLO_BUTTON = 2
-OVERRIDE_BUTTON = 80
-OTHER_OVERRIDE_BUTTON = 81
+FADER_HWC = 13
+DISPLAY_HWC = 29
+METER_HWC = 37
+TOGGLED_LEVEL_HWC = "63.4"
+LOUD_TOGGLED_LEVEL_HWC = "63.5"
+MUTE_BUTTON_HWC = 1
+SOLO_BUTTON_HWC = 2
+OVERRIDE_BUTTON_HWC = 80
+OTHER_OVERRIDE_BUTTON_HWC = 81
 
 # Fader positions and gains worked out from the tapers' breakpoints:
 # FADER_TAPER is linear in dB from 125 (-30 dB) to 1000 (+12 dB),
@@ -88,10 +89,10 @@ def test_taper_round_trip():
 @pytest.mark.parametrize(
     ("path", "role"),
     [
-        param(SEND, "send", id="send"),
+        param(SEND_PATH, "send", id="send"),
         param("mix/main/0/matrix/fader", "send", id="fader"),
-        param("mix/chan/0/matrix/mute", "mute", id="mute"),
-        param("mix/monitor/0/override", "override", id="override"),
+        param(MUTE_PATH, "mute", id="mute"),
+        param(OVERRIDE_PATH, "override", id="override"),
     ],
 )
 def test_role_from_path(path, role):
@@ -116,17 +117,17 @@ def test_kind_from_name(name, kind):
 def test_control_map_from_raw():
     controls = binding.ControlMap.from_raw(
         {
-            13: {"path": SEND},
-            DOWN: {"path": SEND, "default_level": -5},
-            "80.1": {"path": "mix/monitor/0/override", "override_index": 2},
+            13: {"path": SEND_PATH},
+            TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
+            "80.1": {"path": OVERRIDE_PATH, "override_index": 2},
         }
     )
     assert dict(controls) == {
-        "13": binding.BindingConfig(SEND, "send"),
-        DOWN: binding.BindingConfig(SEND, "send", default_level_db=-5.0),
-        "80.1": binding.BindingConfig(
-            "mix/monitor/0/override", "override", override_index=2
+        "13": binding.BindingConfig(SEND_PATH, "send"),
+        TOGGLED_LEVEL_HWC: binding.BindingConfig(
+            SEND_PATH, "send", default_level_db=-5.0
         ),
+        "80.1": binding.BindingConfig(OVERRIDE_PATH, "override", override_index=2),
     }
     assert controls["80.1"].override_value == binding.OVERRIDE_BASE + 2
 
@@ -137,27 +138,27 @@ def test_control_map_from_raw():
 
 
 FEEDBACK = {
-    SEND: {
-        "fader": {"hwcid": FADER, "mode": {"state": 4}},
-        "display": {"hwcid": DISPLAY, "text": {"title": "Mic"}},
+    SEND_PATH: {
+        "fader": {"hwcid": FADER_HWC, "mode": {"state": 4}},
+        "display": {"hwcid": DISPLAY_HWC, "text": {"title": "Mic"}},
     },
-    MUTE: {"button": {"hwcid": MUTE_BUTTON, "mode": {"state": (4, 0)}}},
-    OVERRIDE: {
+    MUTE_PATH: {"button": {"hwcid": MUTE_BUTTON_HWC, "mode": {"state": (4, 0)}}},
+    OVERRIDE_PATH: {
         "button": {
-            "hwcid": OVERRIDE_BUTTON,
+            "hwcid": OVERRIDE_BUTTON_HWC,
             "value": binding.OVERRIDE_BASE,
             "mode": {"state": (4, 0)},
         }
     },
 }
 CONTROLS = {
-    str(FADER): {"path": SEND},
-    DOWN: {"path": SEND, "default_level": -5},
-    LOUD_DOWN: {"path": SEND, "default_level": 20},
-    str(MUTE_BUTTON): {"path": MUTE},
-    str(SOLO_BUTTON): {"path": SOLO},
-    str(OVERRIDE_BUTTON): {"path": OVERRIDE, "override_index": 0},
-    str(OTHER_OVERRIDE_BUTTON): {"path": OVERRIDE, "override_index": 1},
+    FADER_HWC: {"path": SEND_PATH},
+    TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
+    LOUD_TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": 20},
+    MUTE_BUTTON_HWC: {"path": MUTE_PATH},
+    SOLO_BUTTON_HWC: {"path": SOLO_PATH},
+    OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 0},
+    OTHER_OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 1},
 }
 
 
@@ -196,7 +197,7 @@ def controller(store, http, panel) -> binding.MotuController:
     ds.data = store.data
     feedback = _panel_controller(FEEDBACK, panel=panel, datastore=ds, http=http)
     ds.set_change_handler(feedback)
-    service = mixer.MixerService(ds, scales=binding.SCALES)
+    service = mixer.MixerService(ds, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 
 
@@ -230,106 +231,106 @@ def _feedback(sent: list) -> list[tuple[int, str, object]]:
     [
         param(
             {},
-            [(FADER, "600")],
+            [(FADER_HWC, "600")],
             # 600 is -30 + 42 * 475 / 875 = -7.2 dB.
-            {SEND: round(10 ** (-7.2 / 20), 6)},
-            [(DISPLAY, "text", " -7.2")],
+            {SEND_PATH: round(10 ** (-7.2 / 20), 6)},
+            [(DISPLAY_HWC, "text", " -7.2")],
             id="fader-move-suppresses-its-echo",
         ),
         param(
             {},
-            [(DOWN, "Down")],
-            {SEND: MINUS_5_DB},
-            [(FADER, "fader", FADER_MINUS_5_DB), (DISPLAY, "text", " -5.0")],
-            id="down-sets-default",
+            [(TOGGLED_LEVEL_HWC, "Down")],
+            {SEND_PATH: MINUS_5_DB},
+            [(FADER_HWC, "fader", FADER_MINUS_5_DB), (DISPLAY_HWC, "text", " -5.0")],
+            id="toggled-level-sets-default",
         ),
         param(
             {},
-            [(DOWN, "Down"), (DOWN, "Down")],
-            {SEND: 1.0},
+            [(TOGGLED_LEVEL_HWC, "Down"), (TOGGLED_LEVEL_HWC, "Down")],
+            {SEND_PATH: 1.0},
             [
-                (FADER, "fader", FADER_MINUS_5_DB),
-                (DISPLAY, "text", " -5.0"),
-                (FADER, "fader", FADER_UNITY),
-                (DISPLAY, "text", "  0.0"),
+                (FADER_HWC, "fader", FADER_MINUS_5_DB),
+                (DISPLAY_HWC, "text", " -5.0"),
+                (FADER_HWC, "fader", FADER_UNITY),
+                (DISPLAY_HWC, "text", "  0.0"),
             ],
-            id="down-again-sets-unity",
+            id="toggled-level-again-sets-unity",
         ),
         param(
             {},
-            [(FADER, "600"), (DOWN, "Down")],
-            {SEND: MINUS_5_DB},
+            [(FADER_HWC, "600"), (TOGGLED_LEVEL_HWC, "Down")],
+            {SEND_PATH: MINUS_5_DB},
             [
-                (DISPLAY, "text", " -7.2"),
-                (FADER, "fader", FADER_MINUS_5_DB),
-                (DISPLAY, "text", " -5.0"),
+                (DISPLAY_HWC, "text", " -7.2"),
+                (FADER_HWC, "fader", FADER_MINUS_5_DB),
+                (DISPLAY_HWC, "text", " -5.0"),
             ],
-            id="down-after-fader-move-sends-fader-position",
+            id="toggled-level-after-fader-move-sends-fader-position",
         ),
         param(
             {},
-            [(LOUD_DOWN, "Down")],
-            {SEND: PLUS_12_DB},
-            [(FADER, "fader", FADER_TOP), (DISPLAY, "text", " 12.0")],
-            id="down-default-capped-at-plus-12",
+            [(LOUD_TOGGLED_LEVEL_HWC, "Down")],
+            {SEND_PATH: PLUS_12_DB},
+            [(FADER_HWC, "fader", FADER_TOP), (DISPLAY_HWC, "text", " 12.0")],
+            id="toggled-level-default-capped-at-plus-12",
         ),
-        param({}, [("99", "Down")], {SEND: 1.0}, [], id="unmapped"),
-        param({}, [(DOWN, "Up")], {SEND: 1.0}, [], id="up"),
+        param({}, [("99", "Down")], {SEND_PATH: 1.0}, [], id="unmapped"),
+        param({}, [(TOGGLED_LEVEL_HWC, "Up")], {SEND_PATH: 1.0}, [], id="up"),
         param(
             {},
-            [(MUTE_BUTTON, "Down")],
-            {MUTE: 1.0},
-            [(MUTE_BUTTON, "mode", 4)],
+            [(MUTE_BUTTON_HWC, "Down")],
+            {MUTE_PATH: 1.0},
+            [(MUTE_BUTTON_HWC, "mode", 4)],
             id="mute",
         ),
         param(
             {},
-            [(MUTE_BUTTON, "Down"), (MUTE_BUTTON, "Down")],
-            {MUTE: 0.0},
-            [(MUTE_BUTTON, "mode", 4), (MUTE_BUTTON, "mode", 0)],
+            [(MUTE_BUTTON_HWC, "Down"), (MUTE_BUTTON_HWC, "Down")],
+            {MUTE_PATH: 0.0},
+            [(MUTE_BUTTON_HWC, "mode", 4), (MUTE_BUTTON_HWC, "mode", 0)],
             id="mute-again-unmutes",
         ),
-        param({}, [(MUTE_BUTTON, "Up")], {MUTE: 0.0}, [], id="mute-up"),
+        param({}, [(MUTE_BUTTON_HWC, "Up")], {MUTE_PATH: 0.0}, [], id="mute-up"),
         param(
             {},
-            [(SOLO_BUTTON, "Down")],
-            {SOLO: 1.0, OVERRIDE: -1.0},
-            [(OVERRIDE_BUTTON, "mode", 0)],
+            [(SOLO_BUTTON_HWC, "Down")],
+            {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-ends-override",
         ),
         param(
-            {SOLO: 1.0},
-            [(SOLO_BUTTON, "Down")],
-            {SOLO: 1.0, OVERRIDE: -1.0},
-            [(OVERRIDE_BUTTON, "mode", 0)],
+            {SOLO_PATH: 1.0},
+            [(SOLO_BUTTON_HWC, "Down")],
+            {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-during-override-stays-on",
         ),
         param(
-            {SOLO: 1.0, OVERRIDE: -1.0},
-            [(SOLO_BUTTON, "Down")],
-            {SOLO: 0.0, OVERRIDE: -1.0},
-            [(OVERRIDE_BUTTON, "mode", 0)],
+            {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
+            [(SOLO_BUTTON_HWC, "Down")],
+            {SOLO_PATH: 0.0, OVERRIDE_PATH: -1.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-toggles-without-override",
         ),
         param(
             {},
-            [(OVERRIDE_BUTTON, "Down")],
-            {OVERRIDE: -1.0},
-            [(OVERRIDE_BUTTON, "mode", 0)],
+            [(OVERRIDE_BUTTON_HWC, "Down")],
+            {OVERRIDE_PATH: -1.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="override-off",
         ),
         param(
-            {OVERRIDE: -1.0},
-            [(OVERRIDE_BUTTON, "Down")],
-            {OVERRIDE: 1024.0},
-            [(OVERRIDE_BUTTON, "mode", 4)],
+            {OVERRIDE_PATH: -1.0},
+            [(OVERRIDE_BUTTON_HWC, "Down")],
+            {OVERRIDE_PATH: 1024.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 4)],
             id="override-on",
         ),
         param(
             {},
-            [(OTHER_OVERRIDE_BUTTON, "Down")],
-            {OVERRIDE: 1025.0},
-            [(OVERRIDE_BUTTON, "mode", 0)],
+            [(OTHER_OVERRIDE_BUTTON_HWC, "Down")],
+            {OVERRIDE_PATH: 1025.0},
+            [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="override-other-input",
         ),
     ],
@@ -342,7 +343,7 @@ async def test_motu_controller_feedback(
     panel got back."""
     store.data.update(initial)
     for hwcid, value in events:
-        await controller.process_hwc(str(hwcid), value)
+        await controller.process_hwc(hwcid, value)
     assert {path: store.data[path] for path in stored} == stored
     assert _feedback(panel.sent) == feedback
 
@@ -350,9 +351,9 @@ async def test_motu_controller_feedback(
 @pytest.mark.parametrize(
     ("hwcid", "value", "warning"),
     [
-        param(FADER, "600", "Unable to set path", id="fader"),
-        param(MUTE_BUTTON, "Down", "Unable to toggle path", id="toggle"),
-        param(OVERRIDE_BUTTON, "Down", "Unable to set path", id="override"),
+        param(FADER_HWC, "600", "Unable to set path", id="fader"),
+        param(MUTE_BUTTON_HWC, "Down", "Unable to toggle path", id="toggle"),
+        param(OVERRIDE_BUTTON_HWC, "Down", "Unable to set path", id="override"),
     ],
 )
 async def test_motu_controller_logs_rejected_writes(
@@ -361,7 +362,7 @@ async def test_motu_controller_logs_rejected_writes(
     """A write the MOTU rejects is logged; the store and panel are unchanged."""
     before = dict(store.data)
     http.responses = [None]
-    await controller.process_hwc(str(hwcid), value)
+    await controller.process_hwc(hwcid, value)
     assert warning in caplog.text
     assert store.data == before
     assert panel.sent == []
@@ -370,18 +371,20 @@ async def test_motu_controller_logs_rejected_writes(
 @pytest.mark.parametrize(
     ("hwcid", "value", "warning"),
     [
-        param(DOWN, "Down", "Unable to read path", id="down-read"),
-        param(FADER, "600", "Unable to set path", id="fader-write"),
+        param(
+            TOGGLED_LEVEL_HWC, "Down", "Unable to read path", id="toggled-level-read"
+        ),
+        param(FADER_HWC, "600", "Unable to set path", id="fader-write"),
     ],
 )
 async def test_motu_controller_logs_unknown_paths(
     controller, panel, store, caplog, hwcid, value, warning
 ):
     """A mapped path the MOTU doesn't have is logged and nothing is written."""
-    del store.data[SEND]
-    await controller.process_hwc(str(hwcid), value)
+    del store.data[SEND_PATH]
+    await controller.process_hwc(hwcid, value)
     assert warning in caplog.text
-    assert SEND not in store.data
+    assert SEND_PATH not in store.data
     assert panel.sent == []
 
 
@@ -390,7 +393,7 @@ async def test_motu_controller_logs_unknown_paths(
     [
         param(
             True,
-            {MUTE: 1.0},
+            {MUTE_PATH: 1.0},
             {"data1": METER_UNITY, "peak1": METER_UNITY},
             id="pre-fader-ignores-mute",
         ),
@@ -402,11 +405,11 @@ async def test_motu_controller_logs_unknown_paths(
         ),
         param(
             False,
-            {SEND: 0.5},
+            {SEND_PATH: 0.5},
             {"data1": METER_MINUS_6_DB, "peak1": METER_MINUS_6_DB},
             id="post-fader-scaled",
         ),
-        param(False, {MUTE: 1.0}, {}, id="post-fader-muted"),
+        param(False, {MUTE_PATH: 1.0}, {}, id="post-fader-muted"),
     ],
 )
 async def test_panel_controller_meters(store, panel, http, pre_fader, initial, meter):
@@ -415,14 +418,14 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
     store.data.update(initial)
     feedback = _panel_controller(
         {
-            "mix/level": {
+            METER_PATH: {
                 # A "display<n>" target is a meter.
                 "display1": {
-                    "hwcid": METER,
+                    "hwcid": METER_HWC,
                     "channels": [0],
                     "pre_fader": pre_fader,
-                    "fader_path": SEND,
-                    "mute_path": MUTE,
+                    "fader_path": SEND_PATH,
+                    "mute_path": MUTE_PATH,
                     "audio_meter": {"mono": True},
                 }
             }
@@ -433,12 +436,15 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
     )
     # A full-scale sample on channel 0 is 0 dB.
     await feedback.on_change(
-        {"mix/level/0": [motu.METER_SCALE], "mix/level/peaks": [motu.METER_SCALE]},
+        {
+            f"{METER_PATH}/0": [motu.METER_SCALE],
+            f"{METER_PATH}/peaks": [motu.METER_SCALE],
+        },
         feed=FEED_METERS,
     )
     assert panel.sent == [
         panel.cmd_wakeup(),
-        panel.hwc_meter(METER, mono=True, **meter),
+        panel.hwc_meter(METER_HWC, mono=True, **meter),
     ]
 
 
@@ -451,9 +457,9 @@ async def test_panel_controller_init_feedback(store, panel, http, caplog):
         {
             **FEEDBACK,
             missing: {"button": {"hwcid": 99, "mode": {"state": (4, 0)}}},
-            "mix/level": {
+            METER_PATH: {
                 "display1": {
-                    "hwcid": METER,
+                    "hwcid": METER_HWC,
                     "channels": [0],
                     "audio_meter": {"mono": True},
                 }
@@ -464,21 +470,21 @@ async def test_panel_controller_init_feedback(store, panel, http, caplog):
         http=http,
         # Every slot and the peaks hold a full-scale sample on channel 0.
         meters_data={
-            f"mix/level/{slot}": [motu.METER_SCALE]
+            f"{METER_PATH}/{slot}": [motu.METER_SCALE]
             for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
         },
     )
     await feedback.init_feedback()
     assert _feedback(panel.sent) == [
-        (FADER, "fader", FADER_UNITY),
-        (FADER, "mode", 4),
-        (DISPLAY, "text", "  0.0"),
-        (MUTE_BUTTON, "mode", 0),
-        (OVERRIDE_BUTTON, "mode", 4),
+        (FADER_HWC, "fader", FADER_UNITY),
+        (FADER_HWC, "mode", 4),
+        (DISPLAY_HWC, "text", "  0.0"),
+        (MUTE_BUTTON_HWC, "mode", 0),
+        (OVERRIDE_BUTTON_HWC, "mode", 4),
     ]
     assert panel.sent[-2:] == [
         panel.cmd_wakeup(),
-        panel.hwc_meter(METER, mono=True, data1=METER_UNITY, peak1=METER_UNITY),
+        panel.hwc_meter(METER_HWC, mono=True, data1=METER_UNITY, peak1=METER_UNITY),
     ]
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warnings == [f"Path {missing} is not available"]

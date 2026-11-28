@@ -17,8 +17,11 @@ from typing import Any, Protocol
 
 from motu import DEVICE_DECIMALS
 
-# A read-only empty mapping, safe to share as a default.
-EMPTY: Mapping[str, Any] = MappingProxyType({})
+LINEAR_SCALE_NAME = "linear"
+DB_SCALE_NAME = "db"
+
+# Empty reading metadata, safe to share as the default.
+EMPTY_META: Mapping[str, Any] = MappingProxyType({})
 
 # Datastore path -> mix/ctrls key, first match wins. Sends and pans towards
 # another bus share the matrix fader and pan specs.
@@ -106,7 +109,7 @@ class Reading:
     """A decoded value, with its scale (levels) or unit (numbers)."""
 
     value: Any
-    meta: Mapping[str, Any] = EMPTY
+    meta: Mapping[str, Any] = EMPTY_META
 
 
 class LevelScale(Protocol):
@@ -145,7 +148,7 @@ class LinearScale:
         return gain
 
 
-LINEAR = LinearScale()
+LINEAR_SCALE = LinearScale()
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,10 +164,12 @@ class DecibelScale:
         return gain_to_db(gain)
 
 
-DB = DecibelScale()
+DB_SCALE = DecibelScale()
 # Built-in level scales, read-only as all level codecs share them; the first is
 # the default.
-LEVEL_SCALES: Mapping[str, LevelScale] = MappingProxyType({"linear": LINEAR, "db": DB})
+LEVEL_SCALES: Mapping[str, LevelScale] = MappingProxyType(
+    {LINEAR_SCALE_NAME: LINEAR_SCALE, DB_SCALE_NAME: DB_SCALE}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,7 +272,7 @@ def parse_spec(spec: str, scales: Mapping[str, LevelScale] = LEVEL_SCALES) -> Co
     if kind == "enum":
         return EnumCodec({int(k): v for k, v in (o.split("=", 1) for o in rest)})
     minimum, maximum, *unit = rest
-    if unit == ["linear"]:
+    if unit == [LINEAR_SCALE_NAME]:
         return LevelCodec(float(minimum), float(maximum), scales)
     return NumberCodec(float(minimum), float(maximum), unit[0] if unit else None)
 

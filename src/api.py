@@ -77,7 +77,7 @@ skaarhoj_panel = raw_panel.RawPanel(
 )
 
 # Shared by the REST API and the panel.
-mixer_service = mixer.MixerService(motu_ds, scales=binding.SCALES)
+mixer_service = mixer.MixerService(motu_ds, scales=binding.FADER_SCALES)
 
 control_map = binding.ControlMap.from_raw(mappings.control_map)
 feedback_map = binding.FeedbackMap.from_raw(mappings.feedback_map)
