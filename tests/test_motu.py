@@ -6,10 +6,8 @@ from aiohttp.test_utils import TestServer
 from pytest import param
 
 import motu
+from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH
 
-MUTE_PATH = "mix/chan/0/matrix/mute"
-EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
-METER_PATH = "mix/level"
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
 
 
