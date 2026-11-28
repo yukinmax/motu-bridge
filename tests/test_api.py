@@ -8,22 +8,25 @@ import pytest
 from pytest import param
 
 import api
-from helpers import err_no_such_path
+from helpers import (
+    CHAN1_MUTE_PATH,
+    EQ_GAIN_PATH,
+    ERR_SCALES,
+    FORMAT_PATH,
+    MUTE_PATH,
+    PEAK_PATH,
+    SEND_PATH,
+    UNKNOWN_MUTE_PATH,
+    err_no_such_path,
+)
 
 MOTU_URL = "/api/v1/motu"
 MIX_URL = f"{MOTU_URL}/mix"
 
-MUTE_PATH = "mix/chan/0/matrix/mute"
-SEND_PATH = "mix/chan/0/matrix/aux/0/send"
 AUX1_SEND_PATH = "mix/chan/0/matrix/aux/1/send"
-EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
-PEAK_PATH = "mix/chan/0/comp/peak"
-FORMAT_PATH = "mix/chan/0/config/format"
 THRESHOLD_PATH = "mix/chan/0/gate/threshold"
 OVERRIDE_PATH = "mix/monitor/0/override"
 TALKBACK_DIM_PATH = "mix/talkback/dim"
-CHAN1_MUTE_PATH = "mix/chan/1/matrix/mute"
-UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
 EQ_GAIN_SPEC_PATH = "mix/ctrls/eq/mid1/gain"
 
 MUTE_URL = f"{MOTU_URL}/{MUTE_PATH}"
@@ -46,7 +49,6 @@ ERR_NOT_AN_OBJECT = (
 ERR_NOT_FINITE = "'value' must be a finite number"
 ERR_NOT_A_BOOL = "'value' must be true or false"
 ERR_NO_SCALE = "has no 'scale' option"
-ERR_SCALES = "'scale' must be one of: linear, db, fader"
 ERR_NOT_ON_OFF = "is not an on/off control"
 ERR_NOT_LOADED = "MOTU data has not been loaded yet"
 ERR_NOT_A_CHOICE = "'value' must be one of: 0 (RMS), 1 (Peak)"

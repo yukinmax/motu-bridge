@@ -9,7 +9,17 @@ from pytest import param
 
 import binding
 import mixer
-from helpers import err_no_such_path
+from helpers import (
+    CHAN1_MUTE_PATH,
+    EQ_GAIN_PATH,
+    ERR_SCALES,
+    FORMAT_PATH,
+    MUTE_PATH,
+    PEAK_PATH,
+    SEND_PATH,
+    UNKNOWN_MUTE_PATH,
+    err_no_such_path,
+)
 from motu import DEVICE_DECIMALS
 
 # FADER_TAPER puts silence at 0, -30 dB at 125, 0 dB at 750 and +12 dB at 1000.
@@ -22,15 +32,7 @@ EQ_GAIN_CODEC = mixer.NumberCodec(-20.0, 20.0, "dB")
 PLUS_12_DB = round(10**0.6, DEVICE_DECIMALS)
 MINUS_10_DB = round(10**-0.5, DEVICE_DECIMALS)
 
-MUTE_PATH = "mix/chan/0/matrix/mute"
-SEND_PATH = "mix/chan/0/matrix/aux/0/send"
-CHAN1_MUTE_PATH = "mix/chan/1/matrix/mute"
-UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
-PEAK_PATH = "mix/chan/0/comp/peak"
-FORMAT_PATH = "mix/chan/0/config/format"
-EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
 MUTE_SPEC_PATH = "mix/ctrls/matrix/mute"
-ERR_SCALES = "'scale' must be one of: linear, db, fader"
 
 
 # ---------------------------------------------------------------------------

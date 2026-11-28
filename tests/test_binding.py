@@ -6,15 +6,13 @@ import pytest
 from pytest import param
 
 import binding
-import mixer
 import motu
 from feeds import FEED_METERS
+from helpers import METER_PATH, MUTE_PATH, SEND_PATH
+from mixer import MixerService
 
-SEND_PATH = "mix/chan/0/matrix/aux/0/send"
-MUTE_PATH = "mix/chan/0/matrix/mute"
 SOLO_PATH = "mix/chan/0/matrix/solo"
 OVERRIDE_PATH = binding.OVERRIDE_PATH
-METER_PATH = "mix/level"
 
 # Panel hwcids. Buttons get their feedback on the hwcid that controls them.
 FADER_HWC = 13
@@ -197,7 +195,7 @@ def controller(store, http, panel) -> binding.MotuController:
     ds.data = store.data
     feedback = _panel_controller(FEEDBACK, panel=panel, datastore=ds, http=http)
     ds.set_change_handler(feedback)
-    service = mixer.MixerService(ds, scales=binding.FADER_SCALES)
+    service = MixerService(ds, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 
 
