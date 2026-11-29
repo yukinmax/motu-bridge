@@ -1,84 +1,16 @@
-"""Shared fakes for the MOTU, its HTTP API and the panel."""
+"""Fixtures for the MOTU, its HTTP API and the panel. The fakes they build are
+in fakes.py."""
 
-import asyncio
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-import motu
 import raw_panel
+from fakes import FakeHTTP, FakeStore, PanelServer, Recorder, RecordingPanel
 
 DATASTORE = json.loads((Path(__file__).parent / "fixtures/datastore.json").read_text())
-
-ACCEPTED = motu._HttpResult(204, "No Content")
-
-
-class FakeStore:
-    """An in-memory mixer.Store that records writes.
-
-    With reject set, writes fail like a MOTU that does not accept them.
-    """
-
-    def __init__(self, data: dict) -> None:
-        self.data = data
-        self.writes: list[tuple[str, Any]] = []
-        self.origins: list[str | None] = []
-        self.reject = False
-
-    def get(self, path: str) -> Any | None:
-        return self.data.get(path)
-
-    async def set(self, path: str, value: Any, *, origin: str | None = None) -> Any:
-        self.writes.append((path, value))
-        self.origins.append(origin)
-        if self.reject:
-            return None
-        self.data[path] = value
-        return value
-
-
-class FakeHTTP:
-    """A motu.HTTPClient that records requests.
-
-    Returns the queued responses in order, then accepts every request.
-    """
-
-    def __init__(self) -> None:
-        self.responses: list[motu._HttpResult | None] = []
-        self.requests: list[dict] = []
-
-    async def request(self, url: str, **kwargs) -> motu._HttpResult | None:
-        self.requests.append({"url": url, **kwargs})
-        return self.responses.pop(0) if self.responses else ACCEPTED
-
-
-class Recorder:
-    """A change and feedback handler that records its calls."""
-
-    def __init__(self) -> None:
-        self.changes: list[tuple[dict, str, str | None]] = []
-        self.changed = asyncio.Event()
-        self.inits = 0
-
-    async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
-        self.changes.append((data, feed, origin))
-        self.changed.set()
-
-    async def init_feedback(self) -> None:
-        self.inits += 1
-
-
-class RecordingPanel(raw_panel.RawPanel):
-    """A RawPanel that records what it would send instead of connecting."""
-
-    def __init__(self, **settings) -> None:
-        super().__init__(**settings)
-        self.sent: list = []
-
-    async def send(self, message) -> None:
-        self.sent.append(message)
 
 
 @pytest.fixture
@@ -120,5 +52,29 @@ def panel_settings() -> dict:
 
 @pytest.fixture
 def panel(request, panel_settings) -> RecordingPanel:
-    """A RecordingPanel; override settings with indirect parametrization."""
+    """A RecordingPanel that records sends and never connects, for unit tests.
+    Override settings with indirect parametrization."""
     return RecordingPanel(**{**panel_settings, **getattr(request, "param", {})})
+
+
+@pytest.fixture
+async def panel_server() -> AsyncIterator[PanelServer]:
+    """A PanelServer, the device side, listening on a free local port."""
+    server = PanelServer()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+@pytest.fixture
+async def panel_client(
+    panel_server: PanelServer, panel_settings: dict
+) -> AsyncIterator[raw_panel.RawPanel]:
+    """A real RawPanel, the client side, pointed at panel_server and not
+    connected yet."""
+    client = raw_panel.RawPanel(
+        **{**panel_settings, "host": "127.0.0.1", "port": panel_server.port}
+    )
+    yield client
+    client.stop()
+    await client.disconnect()
