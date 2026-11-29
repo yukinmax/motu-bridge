@@ -9,6 +9,8 @@ from pytest import param
 
 import raw_panel
 
+INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
+
 # ---------------------------------------------------------------------------
 # Messages
 # ---------------------------------------------------------------------------
@@ -257,43 +259,54 @@ async def test_wakeup_is_throttled(panel):
 
 
 # ---------------------------------------------------------------------------
-# Connection, over a local TCP server
+# Connection: a RawPanel client and a PanelServer
 # ---------------------------------------------------------------------------
 
 
-async def test_connect_initializes_and_receives(panel_settings):
-    """A local server stands in for the panel. It reads the 9 init commands a
-    real RawPanel sends on connect, answers one line and hangs up, so receive()
-    returns that line, then None once the connection is gone."""
-    received: list[str] = []
-    accepted = asyncio.Event()
+def _wire(message: list) -> str:
+    """A message as RawPanel.send() writes it."""
+    return json.dumps(message, separators=(",", ":"))
 
-    async def serve(reader, writer):
-        for _ in range(9):
-            received.append((await reader.readline()).decode().strip())
-        writer.write(b"_model=SK_WAVEBOARD\r\n")
-        await writer.drain()
-        accepted.set()
-        writer.close()
 
-    server = await asyncio.start_server(serve, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    panel = raw_panel.RawPanel(**{**panel_settings, "host": "127.0.0.1", "port": port})
-    try:
-        await panel.connect(retries=0)
-        assert panel.connected
-        async with asyncio.timeout(1):
-            await accepted.wait()
-        assert await panel.receive() == "_model=SK_WAVEBOARD"
-        assert await panel.receive() is None
-        assert not panel.connected
-    finally:
-        panel.stop()
-        await panel.disconnect()
-        server.close()
-        await server.wait_closed()
-    assert received[0] == json.dumps(panel.cmd_get_panel_info(), separators=(",", ":"))
-    assert len(received) == 9
+async def test_connect_initializes_and_receives(panel_server, panel_client):
+    """connect() sends the init commands; receive() returns what the panel
+    sends, then None once it hangs up."""
+    await panel_client.connect(retries=0)
+    assert panel_client.connected
+    await panel_server.wait_for_lines(INIT_COMMANDS)
+    panel_server.send("_model=SK_WAVEBOARD")
+    assert await panel_client.receive() == "_model=SK_WAVEBOARD"
+    panel_server.hang_up()
+    assert await panel_client.receive() is None
+    assert not panel_client.connected
+    assert panel_server.received[0] == _wire(panel_client.cmd_get_panel_info())
+    assert len(panel_server.received) == INIT_COMMANDS
+
+
+async def test_receive_reconnects_after_the_panel_hangs_up(panel_server, panel_client):
+    await panel_client.connect(retries=0)
+    await panel_server.wait_for_lines(INIT_COMMANDS)
+    panel_server.hang_up()
+    assert await panel_client.receive() is None
+    assert not panel_client.connected
+    # The next read connects again and repeats the init commands.
+    panel_server.script[_wire(panel_client.cmd_get_panel_info())] = [
+        "_model=SK_WAVEBOARD"
+    ]
+    assert await panel_client.receive() == "_model=SK_WAVEBOARD"
+    assert panel_client.connected
+    assert panel_server.clients == 2
+    await panel_server.wait_for_lines(2 * INIT_COMMANDS)
+
+
+async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
+    request = _wire(panel_client.cmd_get_panel_info())
+    panel_server.script[request] = ["_model=SK_WAVEBOARD", "_serial=0123"]
+    await panel_client.connect(retries=0)
+    for _ in range(2):
+        await panel_client.handle_request(await panel_client.receive())
+    assert panel_client.info["model"] == "SK_WAVEBOARD"
+    assert panel_client.info["serial"] == "0123"
 
 
 async def test_connect_gives_up_after_retries(panel_settings):
