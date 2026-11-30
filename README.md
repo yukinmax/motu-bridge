@@ -54,10 +54,12 @@ The application is wired together in `src/api.py`. At startup it opens the share
 
 ```text
 .
-├── .github/workflows/
-│   ├── ci.yml                CI: ruff, pytest and the pull request version check
-│   ├── pr-title.yml          Checks pull request titles against the convention in CONTRIBUTING.md
-│   └── release.yml           release-please release PRs, GitHub Releases and Docker images
+├── .github/
+│   ├── dependabot.yml        Dependabot config for security updates
+│   └── workflows/
+│       ├── ci.yml            CI: ruff, pytest and the pull request version check
+│       ├── pr-title.yml      Checks pull request titles against the convention in CONTRIBUTING.md
+│       └── release.yml       release-please release PRs, GitHub Releases and Docker images
 ├── CHANGELOG.md              Release notes, written by release-please
 ├── CONTRIBUTING.md           Development setup, checks and pull request conventions
 ├── Dockerfile                Multi-stage build, runs as a non-root user
