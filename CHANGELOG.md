@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.4](https://github.com/yukinmax/motu-bridge/compare/v0.8.3...v0.8.4) (2026-11-30)
+
+
+### Documentation
+
+* Add a security policy ([#34](https://github.com/yukinmax/motu-bridge/issues/34)) ([20cc20b](https://github.com/yukinmax/motu-bridge/commit/20cc20be5310a903706fcdab3111c1850dedfc10))
+* List docs among the types that bump the patch version ([#36](https://github.com/yukinmax/motu-bridge/issues/36)) ([24ceef7](https://github.com/yukinmax/motu-bridge/commit/24ceef77c060fb679714a45d4f331be43e83d761))
+
 ## [0.8.3](https://github.com/yukinmax/motu-bridge/compare/v0.8.2...v0.8.3) (2026-11-30)
 
 
