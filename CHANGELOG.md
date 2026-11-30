@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/yukinmax/motu-bridge/compare/v0.8.1...v0.8.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* Stop background loops on app shutdown event ([#26](https://github.com/yukinmax/motu-bridge/issues/26)) ([41d43a3](https://github.com/yukinmax/motu-bridge/commit/41d43a30717384a8cdd5d91b53b7bcb5296accb4))
+
 ## [0.8.1](https://github.com/yukinmax/motu-bridge/compare/v0.8.0...v0.8.1) (2026-11-28)
 
 
