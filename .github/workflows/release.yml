@@ -56,6 +56,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # GHCR reads the package description from the image index of a multi-platform image
+      # flavor latest=auto adds the latest tag to a release version, so it is not listed in tags
       - id: meta
         uses: docker/metadata-action@v6
         env:
@@ -65,7 +66,6 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
-            type=raw,value=latest
 
       - id: build
         uses: docker/build-push-action@v7
