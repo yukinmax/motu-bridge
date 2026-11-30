@@ -14,8 +14,9 @@ LOOPS = (
     (api.motu_ds, "poll"),
     (api.motu_ms, "poll"),
 )
-STOPPABLE = (api.skaarhoj_panel, api.motu_ds, api.motu_ms)
-# Longer than any shutdown that does not wait for the loops.
+STOPPABLE = {owner for owner, _ in LOOPS}
+# Quart's shutdown timeout for these tests. A shutdown that waits for the loops
+# takes this long, and one that stops them takes a fraction of it.
 SHUTDOWN_TIMEOUT = 2
 
 

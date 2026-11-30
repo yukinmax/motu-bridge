@@ -101,5 +101,5 @@ panel_dimmed_gain = 20
 # Seconds the server waits for application startup to finish (0 = no timeout)
 startup_timeout = 500
 
-# Seconds background tasks get to finish on shutdown (> 0)
+# Upper bound, in seconds, on stopping the background loops at shutdown (> 0)
 shutdown_timeout = 5
