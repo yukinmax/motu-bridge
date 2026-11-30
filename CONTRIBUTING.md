@@ -14,6 +14,8 @@ uv run ruff format --check .
 uv run pytest
 ```
 
+Pull requests also run a dependency review, which fails if the change introduces a high or critical vulnerability.
+
 ## Pull requests
 
 Keep each pull request focused on one change, and open separate pull requests for unrelated changes. Pull requests are squash-merged, so the title becomes the commit subject on master and the description becomes the commit body.
