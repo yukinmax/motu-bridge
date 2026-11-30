@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import math
 
@@ -101,6 +102,40 @@ app.asgi_app = MetricsMiddleware(app.asgi_app)
 app.add_url_rule("/metrics", "metrics", metrics, methods=["GET"])
 
 
+def _log_loop_failure(task: asyncio.Task) -> None:
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.error("Background loop %s failed", task.get_name(), exc_info=error)
+
+
+async def run_loops() -> None:
+    """Run the panel and MOTU loops until the app shuts down.
+
+    Quart waits for its background tasks to end before it runs after_serving,
+    so loops stopped there would always run out the shutdown timeout. This task
+    owns them instead, and ends them as soon as Quart sets shutdown_event.
+    """
+    loops = [
+        asyncio.create_task(coro, name=coro.__qualname__)
+        for coro in (
+            skaarhoj_panel.handle_requests(),
+            skaarhoj_panel.process_buffers(),
+            motu_ds.poll(diff_check=False),
+            motu_ms.poll(idle_interval=settings.meters_idle_interval),
+        )
+    ]
+    for loop in loops:
+        loop.add_done_callback(_log_loop_failure)
+    try:
+        await app.shutdown_event.wait()
+    finally:
+        skaarhoj_panel.stop()
+        motu_ds.stop()
+        motu_ms.stop()
+        for loop in loops:
+            loop.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
+
+
 @app.before_serving
 async def startup() -> None:
     await motu_http_client.start()
@@ -108,18 +143,12 @@ async def startup() -> None:
     await motu_ms.refresh(handle_changes=False)
     logger.info("Initial data refresh has completed")
     await skaarhoj_panel.connect(retries=settings.panel_connect_retries)
-    app.add_background_task(skaarhoj_panel.handle_requests)
-    app.add_background_task(skaarhoj_panel.process_buffers)
-    app.add_background_task(motu_ds.poll, diff_check=False)
-    app.add_background_task(motu_ms.poll, idle_interval=settings.meters_idle_interval)
+    app.add_background_task(run_loops)
 
 
 @app.after_serving
 async def shutdown() -> None:
     logger.info("Shutting down...")
-    skaarhoj_panel.stop()
-    motu_ds.stop()
-    motu_ms.stop()
     await skaarhoj_panel.disconnect()
     await motu_http_client.close()
     logger.info("Shutdown complete")
