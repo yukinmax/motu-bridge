@@ -66,6 +66,10 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
+          labels: |
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases
+          annotations: |
+            org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases
 
       - id: build
         uses: docker/build-push-action@v7
