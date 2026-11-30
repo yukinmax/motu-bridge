@@ -2,14 +2,30 @@
 
 import asyncio
 import json
+import logging
 import socket
 
 import pytest
 from pytest import param
 
 import raw_panel
+from fakes import Recorder
 
 INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
+
+
+class FailingRecorder(Recorder):
+    """A Recorder whose change handler raises for one control."""
+
+    def __init__(self, failing_hwcid: str) -> None:
+        super().__init__()
+        self.failing_hwcid = failing_hwcid
+
+    async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
+        if data["hwcid"] == self.failing_hwcid:
+            raise RuntimeError("boom")
+        await super().on_change(data, feed=feed, origin=origin)
+
 
 # ---------------------------------------------------------------------------
 # Messages
@@ -230,6 +246,27 @@ async def test_process_buffers_sends_the_latest_change(panel, recorder):
         await task
     assert recorder.changes == [({"hwcid": "13", "value": "600"}, "raw_panel", None)]
     assert panel.sent == [panel.cmd_wakeup()]
+
+
+async def test_process_buffers_survives_a_failing_change(panel, caplog):
+    """A change the handler fails on is logged and dropped; the next one is
+    still processed."""
+    recorder = FailingRecorder("13")
+    panel.set_change_handler(recorder)
+    await panel.handle_request("HWC#13=Abs:500")
+    await panel.handle_request("HWC#14=Abs:600")
+    task = asyncio.create_task(panel.process_buffers())
+    try:
+        with caplog.at_level(logging.ERROR, logger="raw_panel"):
+            async with asyncio.timeout(1):
+                await recorder.changed.wait()
+    finally:
+        panel.stop()
+        await task
+    assert recorder.changes == [({"hwcid": "14", "value": "600"}, "raw_panel", None)]
+    failures = [r for r in caplog.records if r.exc_info]
+    assert [r.exc_info[0] for r in failures] == [RuntimeError]
+    assert "13=Abs:500" in failures[0].getMessage()
 
 
 @pytest.mark.parametrize("panel", [{"delay": 0.2}], indirect=True, ids=["delay"])

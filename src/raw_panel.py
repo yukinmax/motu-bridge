@@ -445,7 +445,12 @@ class RawPanel:
                     value = v["value"]
                     if t - v["time"] >= self.delay:
                         del self._hw_change_buffer[hwid]
-                        await self._hardware_change_process(hwid, value)
+                        try:
+                            await self._hardware_change_process(hwid, value)
+                        except Exception:
+                            logger.exception(
+                                "Failed to process hardware change %s=%s", hwid, value
+                            )
                     break
                 await asyncio.sleep(self.delay)
             except asyncio.CancelledError:
