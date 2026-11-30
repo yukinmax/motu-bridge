@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.5](https://github.com/yukinmax/motu-bridge/compare/v0.8.4...v0.8.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* Label the image with the AGPL-3.0-only license id ([#39](https://github.com/yukinmax/motu-bridge/issues/39)) ([60448f8](https://github.com/yukinmax/motu-bridge/commit/60448f8497ddb7eb80be93f516e3bf15d533f5ad))
+
 ## [0.8.4](https://github.com/yukinmax/motu-bridge/compare/v0.8.3...v0.8.4) (2026-11-30)
 
 
