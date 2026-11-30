@@ -40,7 +40,7 @@ flowchart LR
     Prom["Prometheus"] -->|"GET /metrics"| API
 ```
 
-The application is wired together in `src/api.py`. At startup it opens the shared HTTP session, loads an initial snapshot of the MOTU datastore and meters, connects to the panel, and starts background tasks for panel I/O, buffered hardware-change processing, and datastore and meter polling.
+The application is wired together in `src/api.py`. At startup it opens the shared HTTP session, loads an initial snapshot of the MOTU datastore and meters, connects to the panel, and starts one background task that runs the loops for panel I/O, buffered hardware-change processing, and datastore and meter polling. On shutdown that task stops the loops as soon as the server begins to shut down.
 
 - `RawPanel` owns the TCP connection to the panel. It parses panel messages, debounces hardware changes, handles reconnects and sleep/wake, and builds the panel's JSON messages.
 - `DataStore` and `Meters` long-poll the MOTU's `datastore` and `meters` HTTP endpoints using ETags, and keep a local copy of the state. `DataStore` also writes values back to the device.
@@ -156,7 +156,7 @@ After the first connection attempt, the application keeps reconnecting to the pa
 | Environment variable | TOML key | Default | Description |
 | --- | --- | --- | --- |
 | `MOTU_BRIDGE_STARTUP_TIMEOUT` | `startup_timeout` | `500` | Seconds the server waits for application startup to finish. `0` waits indefinitely. |
-| `MOTU_BRIDGE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `5` | Seconds background tasks get to finish on shutdown (greater than `0`) |
+| `MOTU_BRIDGE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `5` | Upper bound, in seconds, on stopping the background loops at shutdown (greater than `0`) |
 
 Hypercorn is configured through `src/hypercorn_config.py` (`--config file:hypercorn_config.py`) and must be started with `python -m hypercorn` from the `src` directory so the settings module is importable. It takes the bind address, startup timeout and log level from the settings above, and propagates Hypercorn's loggers to the application's log output. A `--bind` option on the Hypercorn command line takes precedence over `MOTU_BRIDGE_API_HOST` and `MOTU_BRIDGE_API_PORT`.
 
