@@ -35,3 +35,5 @@ fix: keep solo override on reconnect
 The maintainer may edit the title and description before merging.
 
 Pull requests don't change the version. Releases are handled by [release-please](https://github.com/googleapis/release-please), which bumps the version and writes [CHANGELOG.md](CHANGELOG.md) from the merged titles and descriptions.
+
+Dependabot security-update pull requests use a `fix(deps):` title, so they follow this convention and appear in the changelog.
