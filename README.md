@@ -55,31 +55,36 @@ The application is wired together in `src/api.py`. At startup it opens the share
 ```text
 .
 ├── .github/
-│   ├── dependabot.yml        Dependabot config for security updates
+│   ├── dependabot.yml             Dependabot config for security updates
 │   └── workflows/
-│       ├── ci.yml                  CI: ruff, pytest and the pull request version check
-│       ├── dependency-review.yml   Dependency review for pull requests
-│       ├── pr-title.yml            Checks pull request titles against the convention in CONTRIBUTING.md
-│       └── release.yml             release-please release PRs, GitHub Releases and Docker images
-├── CHANGELOG.md              Release notes, written by release-please
-├── CONTRIBUTING.md           Development setup, checks and pull request conventions
-├── Dockerfile                Multi-stage build, runs as a non-root user
-├── config.example.toml       Commented example configuration file
-├── pyproject.toml            Project metadata and dependencies (uv)
-├── uv.lock                   Locked dependencies
-├── TODO.md                   Roadmap
-├── LICENSE                   GNU Affero General Public License v3.0
+│       ├── ci.yml                 CI: ruff, pytest and the pull request version check
+│       ├── dependency-review.yml  Dependency review for pull requests
+│       ├── pr-title.yml           Checks pull request titles against the convention in CONTRIBUTING.md
+│       └── release.yml            release-please release PRs, GitHub Releases and Docker images
+├── .dockerignore                  Files kept out of the Docker build context
+├── .gitignore                     Files kept out of Git
+├── .release-please-manifest.json  The current released version, kept by release-please
+├── CHANGELOG.md                   Release notes, written by release-please
+├── CONTRIBUTING.md                Development setup, checks and pull request conventions
+├── Dockerfile                     Multi-stage build, runs as a non-root user
+├── LICENSE                        GNU Affero General Public License v3.0
+├── SECURITY.md                    Security policy and how to report a vulnerability
+├── TODO.md                        Roadmap
+├── config.example.toml            Commented example configuration file
+├── pyproject.toml                 Project metadata and dependencies (uv)
+├── release-please-config.json     release-please settings
+├── uv.lock                        Locked dependencies
 ├── src/
-│   ├── api.py                Quart app, REST API, /metrics, startup and shutdown wiring
-│   ├── mixer.py              MOTU mixer controls, value validation and level scale conversion
-│   ├── binding.py            Panel fader and meter tapers, control and feedback maps, change controllers
-│   ├── feeds.py              Change-handler protocol and change feeds shared by the MOTU endpoints, the panel and the controllers
-│   ├── mappings.py           HWC to MOTU path control table and MOTU path to panel feedback table
-│   ├── motu.py               Async HTTP client, MOTU datastore and meters long-polling
-│   ├── raw_panel.py          SKAARHOJ RAW panel TCP client and message builders
-│   ├── settings.py           Layered settings (environment, TOML file, defaults)
-│   └── hypercorn_config.py   Hypercorn settings (bind address, log level, startup timeout, log propagation)
-└── tests/                    pytest suite, with a trimmed MOTU datastore as its fixture
+│   ├── api.py                     Quart app, REST API, /metrics, startup and shutdown wiring
+│   ├── mixer.py                   MOTU mixer controls, value validation and level scale conversion
+│   ├── binding.py                 Panel fader and meter tapers, control and feedback maps, change controllers
+│   ├── feeds.py                   Change-handler protocol and change feeds shared by the MOTU endpoints, the panel and the controllers
+│   ├── mappings.py                HWC to MOTU path control table and MOTU path to panel feedback table
+│   ├── motu.py                    Async HTTP client, MOTU datastore and meters long-polling
+│   ├── raw_panel.py               SKAARHOJ RAW panel TCP client and message builders
+│   ├── settings.py                Layered settings (environment, TOML file, defaults)
+│   └── hypercorn_config.py        Hypercorn settings (bind address, log level, startup timeout, log propagation)
+└── tests/                         pytest suite, with a trimmed MOTU datastore as its fixture
 ```
 
 ## Requirements
@@ -291,13 +296,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks CI 
 
 ## Releases
 
-Releases are automated with [release-please](https://github.com/googleapis/release-please) from the Conventional Commits titles of squash-merged pull requests, described in [CONTRIBUTING.md](CONTRIBUTING.md). Until 1.0, `feat` and breaking changes bump the minor version, `fix`, `perf`, `docs` and `revert` bump the patch version, and the other types don't trigger a release.
+Releases are automated with [release-please](https://github.com/googleapis/release-please) from the Conventional Commits titles of squash-merged pull requests, described in [CONTRIBUTING.md](CONTRIBUTING.md). Until 1.0, `feat` and breaking changes bump the minor version, `fix`, `perf` and `revert` bump the patch version, and the other types, `docs` included, don't trigger a release.
 
 release-please keeps a release pull request open that bumps the version in `pyproject.toml` and `uv.lock` and adds the changes to [CHANGELOG.md](CHANGELOG.md). Merging it tags the release as `vX.Y.Z`, creates a GitHub Release and publishes the Docker image to `ghcr.io/yukinmax/motu-bridge` with a build provenance attestation and an SBOM. The release notes end with the image tags, its digest and the `gh attestation verify` command for it.
 
 ## Roadmap
 
 Planned and completed work is tracked in [TODO.md](TODO.md).
+
+## Security
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
