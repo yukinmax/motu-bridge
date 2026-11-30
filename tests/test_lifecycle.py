@@ -64,3 +64,4 @@ async def test_a_failing_loop_is_logged_once(idle_app, monkeypatch, caplog):
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
     failures = [r for r in caplog.records if r.name == "api"]
     assert [r.exc_info[0] for r in failures] == [RuntimeError]
+    assert "panel buffers" in failures[0].getMessage()

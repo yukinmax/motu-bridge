@@ -115,12 +115,12 @@ async def run_loops() -> None:
     owns them instead, and ends them as soon as Quart sets shutdown_event.
     """
     loops = [
-        asyncio.create_task(coro, name=coro.__qualname__)
-        for coro in (
-            skaarhoj_panel.handle_requests(),
-            skaarhoj_panel.process_buffers(),
-            motu_ds.poll(diff_check=False),
-            motu_ms.poll(idle_interval=settings.meters_idle_interval),
+        asyncio.create_task(coro, name=name)
+        for name, coro in (
+            ("panel requests", skaarhoj_panel.handle_requests()),
+            ("panel buffers", skaarhoj_panel.process_buffers()),
+            ("datastore poll", motu_ds.poll(diff_check=False)),
+            ("meters poll", motu_ms.poll(idle_interval=settings.meters_idle_interval)),
         )
     ]
     for loop in loops:
