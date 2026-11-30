@@ -66,9 +66,12 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
+          # The repository reports the deprecated AGPL-3.0 id, so labels and annotations override the license
           labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
             org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases
           annotations: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
             org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}/releases
 
       - id: build
