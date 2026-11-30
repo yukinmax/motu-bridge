@@ -293,7 +293,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks CI 
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please) from the Conventional Commits titles of squash-merged pull requests, described in [CONTRIBUTING.md](CONTRIBUTING.md). Until 1.0, `feat` and breaking changes bump the minor version, `fix`, `perf`, `docs` and `revert` bump the patch version, and the other types don't trigger a release.
 
-release-please keeps a release pull request open that bumps the version in `pyproject.toml` and `uv.lock` and adds the changes to [CHANGELOG.md](CHANGELOG.md). Merging it tags the release as `vX.Y.Z`, creates a GitHub Release and publishes the Docker image to `ghcr.io/yukinmax/motu-bridge` with a build provenance attestation and an SBOM.
+release-please keeps a release pull request open that bumps the version in `pyproject.toml` and `uv.lock` and adds the changes to [CHANGELOG.md](CHANGELOG.md). Merging it tags the release as `vX.Y.Z`, creates a GitHub Release and publishes the Docker image to `ghcr.io/yukinmax/motu-bridge` with a build provenance attestation and an SBOM. The release notes end with the image tags, its digest and the `gh attestation verify` command for it.
 
 ## Roadmap
 

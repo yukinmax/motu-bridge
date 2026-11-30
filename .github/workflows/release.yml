@@ -37,6 +37,9 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
@@ -81,3 +84,36 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           # A pushed attestation becomes the newest package version and the GHCR landing page opens on it
           push-to-registry: false
+
+  release-notes:
+    needs: [release-please, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      TAGS: ${{ needs.docker.outputs.tags }}
+      DIGEST: ${{ needs.docker.outputs.digest }}
+    steps:
+      # Appends the image to the release-please notes. A rerun replaces the section instead of adding a second one.
+      - name: Add the image to the release notes
+        run: |
+          marker='<!-- image -->'
+          fence="\`\`\`"
+          notes=$(gh release view "$TAG" --json body --jq .body)
+          notes=$(printf '%s' "${notes%%"$marker"*}")
+          {
+            printf '%s\n\n' "$notes"
+            printf '%s\n' "$marker" '' '### Docker image' '' "${fence}sh"
+            while IFS= read -r image_tag; do
+              printf 'docker pull %s\n' "$image_tag"
+            done <<< "$TAGS"
+            printf '%s\n\n' "$fence"
+            printf 'Digest: %s\n\n' "\`$IMAGE@$DIGEST\`"
+            printf 'Verify the build provenance:\n\n'
+            printf '%s\n' "${fence}sh" "gh attestation verify oci://$IMAGE:${TAG#v} --owner $GITHUB_REPOSITORY_OWNER" "$fence"
+          } > notes.md
+          gh release edit "$TAG" --notes-file notes.md
