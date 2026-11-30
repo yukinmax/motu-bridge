@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/yukinmax/motu-bridge/compare/v0.8.2...v0.8.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* Log and skip a panel change that fails to process ([#28](https://github.com/yukinmax/motu-bridge/issues/28)) ([b8be9bf](https://github.com/yukinmax/motu-bridge/commit/b8be9bfca334754404c1d6c5f24326b3a57be544))
+
 ## [0.8.2](https://github.com/yukinmax/motu-bridge/compare/v0.8.1...v0.8.2) (2026-11-30)
 
 
