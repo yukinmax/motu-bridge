@@ -176,7 +176,7 @@ The panel layout is defined by two tables in `src/mappings.py`: `control_map` ma
 
 ### Docker
 
-Release images for linux/amd64 and linux/arm64 are published to `ghcr.io/yukinmax/motu-bridge`, tagged `X.Y.Z`, `X.Y` and `latest`. To build the image yourself instead:
+Release images for linux/amd64 and linux/arm64 are published to `ghcr.io/yukinmax/motu-bridge`, tagged `X.Y.Z`, `X.Y` and `latest`. [Verifying the image](#verifying-the-image) shows how to check one. To build the image yourself instead:
 
 ```bash
 docker build -t motu-bridge .
@@ -299,6 +299,30 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks CI 
 Releases are automated with [release-please](https://github.com/googleapis/release-please) from the Conventional Commits titles of squash-merged pull requests, described in [CONTRIBUTING.md](CONTRIBUTING.md). Until 1.0, `feat` and breaking changes bump the minor version, `fix`, `perf`, `docs` and `revert` bump the patch version, and the other types don't trigger a release.
 
 release-please keeps a release pull request open that bumps the version in `pyproject.toml` and `uv.lock` and adds the changes to [CHANGELOG.md](CHANGELOG.md). Merging it tags the release as `vX.Y.Z`, creates a GitHub Release and publishes the Docker image to `ghcr.io/yukinmax/motu-bridge` with a build provenance attestation and an SBOM. The release notes end with the image tags, its digest and the `gh attestation verify` command for it.
+
+### Verifying the image
+
+Each release image comes with a build provenance attestation from GitHub and an SBOM. The release notes list the image digest, which identifies the exact image:
+
+```bash
+docker pull ghcr.io/yukinmax/motu-bridge@sha256:<digest>
+```
+
+To check that an image was built by this repository's release workflow, use the [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`:
+
+```bash
+gh attestation verify oci://ghcr.io/yukinmax/motu-bridge:X.Y.Z --owner yukinmax
+```
+
+The image can be named by its digest instead of the tag, and `--repo yukinmax/motu-bridge` pins the repository instead of the owner.
+
+The SBOM lists the packages in the image for each platform. It is stored in the image index, so Docker can print it without signing in:
+
+```bash
+docker buildx imagetools inspect ghcr.io/yukinmax/motu-bridge:X.Y.Z --format '{{ json .SBOM }}'
+```
+
+With `.Provenance` instead of `.SBOM`, the same command prints BuildKit's record of the build.
 
 ## Roadmap
 
