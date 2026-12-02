@@ -351,3 +351,29 @@ async def test_connect_gives_up_after_retries(panel_settings):
     panel = raw_panel.RawPanel(**{**panel_settings, "host": "127.0.0.1", "port": port})
     await panel.connect(retries=0)
     assert not panel.connected
+
+
+@pytest.mark.parametrize(
+    ("loop", "last_log"),
+    [
+        param("process_buffers", "Buffer processing finished", id="process-buffers"),
+        param(
+            "handle_requests",
+            "Requests from the panel are not handled anymore",
+            id="handle-requests",
+        ),
+    ],
+)
+async def test_loops_do_not_swallow_cancellation(panel_client, caplog, loop, last_log):
+    """A cancelled loop ends cancelled, so whoever cancelled it can tell, and it
+    still logs that it ended."""
+    await panel_client.connect(retries=0)
+    task = asyncio.create_task(getattr(panel_client, loop)())
+    await asyncio.sleep(0.01)
+    assert not task.done()
+    with caplog.at_level(logging.INFO, logger="raw_panel"):
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert task.cancelled()
+    assert caplog.messages[-1] == last_log
