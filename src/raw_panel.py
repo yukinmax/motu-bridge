@@ -6,9 +6,10 @@ import json
 import logging
 import socket
 import time
+from collections.abc import Collection
 from typing import Protocol
 
-from feeds import FEED_RAW_PANEL, ChangeHandler
+from feeds import FEED_PANEL_EVENTS, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ class RawPanel:
         self.last_activity = 0.0
         self._last_wakeup = 0.0
         self._wakeup_min_interval = wakeup_min_interval
-        self._change_handler: ChangeHandler | None = None
+        self._change_handlers = ChangeHandlers()
         self._feedback_handler: FeedbackHandler | None = None
 
     def _update_sys_stat(self, value: str) -> None:
@@ -204,13 +205,13 @@ class RawPanel:
 
     async def _hardware_change_process(self, hwcid: str, value: str) -> None:
         await self.wakeup()
-        if self._change_handler is None:
+        if not self._change_handlers.handles(FEED_PANEL_EVENTS):
             logger.debug("No change handler; ignore hwcid %s", hwcid)
             return
         normalized = normalize_hwc_value(value)
-        await self._change_handler.on_change(
+        await self._change_handlers.on_change(
             {"hwcid": str(hwcid), "value": normalized},
-            feed=FEED_RAW_PANEL,
+            feed=FEED_PANEL_EVENTS,
         )
 
     def _configure_socket(self, writer: asyncio.StreamWriter) -> None:
@@ -248,8 +249,10 @@ class RawPanel:
         """Signal long-running loops to exit; blocks reconnect."""
         self._stopped = True
 
-    def set_change_handler(self, handler: ChangeHandler) -> None:
-        self._change_handler = handler
+    def add_change_handler(
+        self, handler: ChangeHandler, *, feeds: Collection[str] | None = None
+    ) -> None:
+        self._change_handlers.add(handler, feeds=feeds)
 
     def set_feedback_handler(self, handler: FeedbackHandler) -> None:
         """Attach the handler that re-sends feedback after a connect or wake."""

@@ -50,15 +50,20 @@ class FakeHTTP:
         return self.responses.pop(0) if self.responses else ACCEPTED
 
 
-class Recorder:
-    """A change and feedback handler that records its calls."""
+class RecordingHandler:
+    """A change and feedback handler that records the changes it receives and
+    how often it is asked to re-send feedback. Handlers that share a log show
+    the order in which they were called."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str = "handler", log: list[str] | None = None) -> None:
+        self.name = name
+        self.log = [] if log is None else log
         self.changes: list[tuple[dict, str, str | None]] = []
         self.changed = asyncio.Event()
         self.inits = 0
 
     async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
+        self.log.append(self.name)
         self.changes.append((data, feed, origin))
         self.changed.set()
 

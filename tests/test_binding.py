@@ -194,7 +194,7 @@ def controller(store, http, panel) -> binding.MotuController:
     )
     ds.data = store.data
     feedback = _panel_controller(FEEDBACK, panel=panel, datastore=ds, http=http)
-    ds.set_change_handler(feedback)
+    ds.add_change_handler(feedback)
     service = MixerService(ds, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 

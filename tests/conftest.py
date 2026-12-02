@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import raw_panel
-from fakes import FakeHTTP, FakeStore, PanelServer, Recorder, RecordingPanel
+from fakes import FakeHTTP, FakeStore, PanelServer, RecordingHandler, RecordingPanel
 
 DATASTORE = json.loads((Path(__file__).parent / "fixtures/datastore.json").read_text())
 
@@ -33,8 +33,9 @@ def http() -> FakeHTTP:
 
 
 @pytest.fixture
-def recorder() -> Recorder:
-    return Recorder()
+def recorder() -> RecordingHandler:
+    """A handler that records the changes it receives."""
+    return RecordingHandler()
 
 
 @pytest.fixture
@@ -59,10 +60,13 @@ def panel_settings() -> dict:
 
 
 @pytest.fixture
-def panel(request, panel_settings) -> RecordingPanel:
-    """A RecordingPanel that records sends and never connects, for unit tests.
-    Override settings with indirect parametrization."""
-    return RecordingPanel(**{**panel_settings, **getattr(request, "param", {})})
+def panel(request, panel_settings, recorder) -> RecordingPanel:
+    """A RecordingPanel that records sends and never connects, for unit tests,
+    with the recorder fixture as its change handler. Override settings with
+    indirect parametrization."""
+    panel = RecordingPanel(**{**panel_settings, **getattr(request, "param", {})})
+    panel.add_change_handler(recorder)
+    return panel
 
 
 @pytest.fixture

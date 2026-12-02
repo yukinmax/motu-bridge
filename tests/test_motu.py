@@ -6,6 +6,7 @@ from aiohttp.test_utils import TestServer
 from pytest import param
 
 import motu
+from fakes import RecordingHandler
 from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH
 
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
@@ -26,7 +27,7 @@ def datastore(http, recorder) -> motu.DataStore:
         mutate_timeout=2,
         mutate_retries=0,
     )
-    ds.set_change_handler(recorder)
+    ds.add_change_handler(recorder)
     return ds
 
 
@@ -35,7 +36,7 @@ def meters(http, recorder) -> motu.Meters:
     ms = motu.Meters(
         http, host="motu", port=80, refresh_timeout=None, refresh_retries=None
     )
-    ms.set_change_handler(recorder)
+    ms.add_change_handler(recorder)
     return ms
 
 
@@ -95,6 +96,44 @@ async def test_http_client_request(statuses, result, etags_sent):
         finally:
             await http.close()
     assert seen == etags_sent
+
+
+# ---------------------------------------------------------------------------
+# Change handlers
+# ---------------------------------------------------------------------------
+
+
+async def _set_in_datastore(datastore, http) -> None:
+    await datastore.set(MUTE_PATH, 1.0)
+
+
+async def _refresh_datastore(datastore, http) -> None:
+    http.responses = [_ok({"a": 1})]
+    await datastore.refresh()
+
+
+async def _refresh_meters(meters, http) -> None:
+    http.responses = [_ok({f"{METER_PATH}/0": [1, 2]})]
+    await meters.refresh()
+
+
+@pytest.mark.parametrize(
+    ("source", "change", "feed"),
+    [
+        param("datastore", _set_in_datastore, "datastore", id="datastore-set"),
+        param("datastore", _refresh_datastore, "datastore", id="datastore-refresh"),
+        param("meters", _refresh_meters, "meters", id="meters-refresh"),
+    ],
+)
+async def test_a_second_change_handler_gets_the_change(
+    request, http, recorder, source, change, feed
+):
+    second = RecordingHandler()
+    endpoint = request.getfixturevalue(source)
+    endpoint.add_change_handler(second)
+    await change(endpoint, http)
+    assert [c[1] for c in recorder.changes] == [feed]
+    assert second.changes == recorder.changes
 
 
 # ---------------------------------------------------------------------------

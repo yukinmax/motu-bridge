@@ -6,12 +6,13 @@ import logging
 import random
 import struct
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
 
-from feeds import FEED_DATASTORE, FEED_METERS, ChangeHandler
+from feeds import FEED_DATASTORE, FEED_METERS, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,7 @@ class _Endpoint:
         self.etag: str | None = None
         self.client_id: int | None = None
         self.data: dict = {}
-        self._change_handler: ChangeHandler | None = None
+        self._change_handlers = ChangeHandlers()
         self._stopped = False
 
     @property
@@ -255,8 +256,8 @@ class _Endpoint:
         if data_diff:
             self.data.update(data_diff)
             logger.debug("Modified: %s -> %s", self.base_path, data_diff)
-            if self._change_handler and handle_changes:
-                await self._change_handler.on_change(data_diff, feed=self.feed)
+            if handle_changes:
+                await self._change_handlers.on_change(data_diff, feed=self.feed)
             return data_diff
         return None
 
@@ -290,8 +291,10 @@ class _Endpoint:
             self.port,
         )
 
-    def set_change_handler(self, handler: ChangeHandler) -> None:
-        self._change_handler = handler
+    def add_change_handler(
+        self, handler: ChangeHandler, *, feeds: Collection[str] | None = None
+    ) -> None:
+        self._change_handlers.add(handler, feeds=feeds)
 
 
 class DataStore(_Endpoint):
@@ -346,10 +349,7 @@ class DataStore(_Endpoint):
         data_diff = {path: value}
         self.data.update(data_diff)
         logger.debug("Modified: %s -> %s", self.base_path, data_diff)
-        if self._change_handler:
-            await self._change_handler.on_change(
-                data_diff, feed=self.feed, origin=origin
-            )
+        await self._change_handlers.on_change(data_diff, feed=self.feed, origin=origin)
         return value
 
 
@@ -428,7 +428,7 @@ class Meters(_Endpoint):
         if data_diff:
             self._set_current_index(data_diff)
             data_diff.update(self._update_peaks())
-            if self._change_handler and handle_changes:
-                await self._change_handler.on_change(data_diff, feed=self.feed)
+            if handle_changes:
+                await self._change_handlers.on_change(data_diff, feed=self.feed)
             return data_diff
         return None
