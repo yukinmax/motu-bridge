@@ -2,6 +2,7 @@
 in fakes.py."""
 
 import json
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -11,6 +12,13 @@ import raw_panel
 from fakes import FakeHTTP, FakeStore, PanelServer, Recorder, RecordingPanel
 
 DATASTORE = json.loads((Path(__file__).parent / "fixtures/datastore.json").read_text())
+
+
+@pytest.fixture
+def no_settings_environment(monkeypatch) -> None:
+    """No MOTU_BRIDGE_* environment variable, so Settings() reads the defaults."""
+    for name in [name for name in os.environ if name.startswith("MOTU_BRIDGE_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture

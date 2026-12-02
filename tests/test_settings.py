@@ -1,0 +1,96 @@
+"""The settings, and the README table and example config that document them."""
+
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+from pytest import param
+
+from settings import Settings
+
+pytestmark = pytest.mark.usefixtures("no_settings_environment")
+
+ROOT = Path(__file__).parent.parent
+EXAMPLE_CONFIG = tomllib.loads((ROOT / "config.example.toml").read_text())
+# README table rows: | `MOTU_BRIDGE_KEY` | `key` | `default` | description |
+README_ROWS = re.findall(
+    r"^\| `(MOTU_BRIDGE_\w+)` \| `(\w+)` \| `([^`]*)` \|",
+    (ROOT / "README.md").read_text(),
+    flags=re.MULTILINE,
+)
+# What each field is set to when nothing sets it, before validation turns 0 and
+# -1 into None.
+DEFAULTS = {name: field.default for name, field in Settings.model_fields.items()}
+
+
+def use_config(monkeypatch, path: Path) -> None:
+    monkeypatch.setenv("MOTU_BRIDGE_CONFIG", str(path))
+
+
+def test_readme_documents_every_setting():
+    assert sorted(key for _, key, _ in README_ROWS) == sorted(DEFAULTS)
+
+
+@pytest.mark.parametrize(("variable", "key", "documented"), README_ROWS)
+def test_readme_row_matches_the_setting(variable, key, documented):
+    assert variable == f"MOTU_BRIDGE_{key.upper()}"
+    default = DEFAULTS[key]
+    assert documented == (default if isinstance(default, str) else str(default))
+
+
+def test_example_config_sets_every_setting_to_its_default():
+    assert EXAMPLE_CONFIG == DEFAULTS
+
+
+def test_example_config_loads(monkeypatch):
+    defaults = Settings()
+    use_config(monkeypatch, ROOT / "config.example.toml")
+    assert Settings() == defaults
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        param("motu_port", 0, id="port-zero"),
+        param("panel_port", 65536, id="port-too-high"),
+        param("log_level", "LOUD", id="unknown-log-level"),
+        param("motu_retry_interval", -1, id="negative-interval"),
+        param("motu_refresh_timeout", -1, id="negative-timeout"),
+        param("motu_refresh_retries", -2, id="retries-below-minus-one"),
+        param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
+    ],
+)
+def test_invalid_values_are_rejected(key, value):
+    with pytest.raises(ValidationError, match=key):
+        Settings(**{key: value})
+
+
+def test_zero_timeout_and_minus_one_retries_mean_none():
+    settings = Settings(motu_refresh_timeout=0, motu_refresh_retries=-1)
+    assert (settings.motu_refresh_timeout, settings.motu_refresh_retries) == (
+        None,
+        None,
+    )
+
+
+def test_log_level_is_case_insensitive():
+    assert Settings(log_level="debug").log_level == "DEBUG"
+
+
+def test_environment_overrides_the_config_file(monkeypatch, tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text("api_port = 6000\nmotu_port = 81\n")
+    use_config(monkeypatch, config)
+    monkeypatch.setenv("MOTU_BRIDGE_API_PORT", "7000")
+    settings = Settings()
+    assert (settings.api_port, settings.motu_port) == (7000, 81)
+
+
+def test_unknown_key_in_the_config_file_is_rejected(monkeypatch, tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text("no_such_setting = 1\n")
+    use_config(monkeypatch, config)
+    with pytest.raises(ValidationError, match="no_such_setting"):
+        Settings()
