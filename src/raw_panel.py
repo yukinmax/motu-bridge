@@ -370,11 +370,11 @@ class RawPanel:
                         transport.abort()
             logger.info("Connection to %s:%s is closed", self.host, self.port)
             if purge:
-                self._purge_panel_info()
+                self._purge_panel_state()
         finally:
             self._disconnect_in_progress = False
 
-    def _purge_panel_info(self) -> None:
+    def _purge_panel_state(self) -> None:
         for key in self.info:
             self.info[key] = None
         logger.info("Panel info was purged")
