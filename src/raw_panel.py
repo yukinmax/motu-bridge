@@ -435,8 +435,8 @@ class RawPanel:
 
     async def process_buffers(self) -> None:
         logger.info("Processing buffered hardware changes...")
-        while not self._stopped:
-            try:
+        try:
+            while not self._stopped:
                 if not self._hw_change_buffer:
                     await asyncio.sleep(self.idle_sleep)
                     continue
@@ -453,14 +453,13 @@ class RawPanel:
                             )
                     break
                 await asyncio.sleep(self.delay)
-            except asyncio.CancelledError:
-                break
-        logger.info("Buffer processing finished")
+        finally:
+            logger.info("Buffer processing finished")
 
     async def handle_requests(self) -> None:
         logger.info("Handling requests from the panel...")
-        while not self._stopped:
-            try:
+        try:
+            while not self._stopped:
                 r = await self.receive()
                 if r is None:
                     await asyncio.sleep(_STATE_POLL_INTERVAL)
@@ -469,9 +468,8 @@ class RawPanel:
                     await self.handle_request(r)
                 except Exception:
                     logger.exception("Failed to handle panel message: %s", r)
-            except asyncio.CancelledError:
-                break
-        logger.info("Requests from the panel are not handled anymore")
+        finally:
+            logger.info("Requests from the panel are not handled anymore")
 
     @staticmethod
     def batch_hwc(messages: list[dict]) -> dict | list | None:
