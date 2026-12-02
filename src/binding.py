@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 import mixer
 import motu
-from feeds import FEED_DATASTORE, FEED_METERS, FEED_RAW_PANEL
+from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +277,7 @@ class MotuController:
     async def on_change(
         self, data: dict, *, feed: str, origin: str | None = None
     ) -> None:
-        if feed != FEED_RAW_PANEL:
+        if feed != FEED_PANEL_EVENTS:
             logger.debug("MotuController: ignore feed=%s", feed)
             return
         await self.process_hwc(data["hwcid"], data["value"])
