@@ -1,5 +1,7 @@
 """Helpers shared by the test modules."""
 
+import json
+
 MUTE_PATH = "mix/chan/0/matrix/mute"
 SEND_PATH = "mix/chan/0/matrix/aux/0/send"
 EQ_GAIN_PATH = "mix/chan/0/eq/mid1/gain"
@@ -13,3 +15,9 @@ ERR_SCALES = "'scale' must be one of: linear, db, fader"
 
 def err_no_such_path(path: str) -> str:
     return f"No such MOTU path: {path}"
+
+
+def raw_panel_sent_line(message: list) -> str:
+    """The line RawPanel.send() writes to the panel for a message, which is what a
+    PanelServer records."""
+    return json.dumps(message, separators=(",", ":"))

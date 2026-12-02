@@ -1,7 +1,6 @@
 """RAW panel messages, incoming requests and the TCP connection."""
 
 import asyncio
-import json
 import logging
 import socket
 
@@ -10,6 +9,7 @@ from pytest import param
 
 import raw_panel
 from fakes import Recorder
+from helpers import raw_panel_sent_line
 
 INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
 
@@ -300,11 +300,6 @@ async def test_wakeup_is_throttled(panel):
 # ---------------------------------------------------------------------------
 
 
-def _wire(message: list) -> str:
-    """A message as RawPanel.send() writes it."""
-    return json.dumps(message, separators=(",", ":"))
-
-
 async def test_connect_initializes_and_receives(panel_server, panel_client):
     """connect() sends the init commands; receive() returns what the panel
     sends, then None once it hangs up."""
@@ -316,7 +311,9 @@ async def test_connect_initializes_and_receives(panel_server, panel_client):
     panel_server.hang_up()
     assert await panel_client.receive() is None
     assert not panel_client.connected
-    assert panel_server.received[0] == _wire(panel_client.cmd_get_panel_info())
+    assert panel_server.received[0] == raw_panel_sent_line(
+        panel_client.cmd_get_panel_info()
+    )
     assert len(panel_server.received) == INIT_COMMANDS
 
 
@@ -327,7 +324,7 @@ async def test_receive_reconnects_after_the_panel_hangs_up(panel_server, panel_c
     assert await panel_client.receive() is None
     assert not panel_client.connected
     # The next read connects again and repeats the init commands.
-    panel_server.script[_wire(panel_client.cmd_get_panel_info())] = [
+    panel_server.script[raw_panel_sent_line(panel_client.cmd_get_panel_info())] = [
         "_model=SK_WAVEBOARD"
     ]
     assert await panel_client.receive() == "_model=SK_WAVEBOARD"
@@ -337,7 +334,7 @@ async def test_receive_reconnects_after_the_panel_hangs_up(panel_server, panel_c
 
 
 async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
-    request = _wire(panel_client.cmd_get_panel_info())
+    request = raw_panel_sent_line(panel_client.cmd_get_panel_info())
     panel_server.script[request] = ["_model=SK_WAVEBOARD", "_serial=0123"]
     await panel_client.connect(retries=0)
     for _ in range(2):
