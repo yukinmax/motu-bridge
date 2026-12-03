@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.0](https://github.com/yukinmax/motu-bridge/compare/v0.8.5...v0.9.0) (2026-12-03)
+
+
+### Features
+
+* Re-send the feedback when controls appear in the panel map ([#49](https://github.com/yukinmax/motu-bridge/issues/49)) ([a64a0c7](https://github.com/yukinmax/motu-bridge/commit/a64a0c70f983196a1f527485ba7e4156212f5040))
+
+
+### Bug Fixes
+
+* End the panel loops by cancellation ([#46](https://github.com/yukinmax/motu-bridge/issues/46)) ([faf7c41](https://github.com/yukinmax/motu-bridge/commit/faf7c41a2e060204f5fee1c06a96d059db767dd3))
+
+
+### Documentation
+
+* Explain how to verify the image ([#41](https://github.com/yukinmax/motu-bridge/issues/41)) ([957192d](https://github.com/yukinmax/motu-bridge/commit/957192d79e515b6577dbe7271ecec1840b5dd16c))
+
 ## [0.8.5](https://github.com/yukinmax/motu-bridge/compare/v0.8.4...v0.8.5) (2026-11-30)
 
 
