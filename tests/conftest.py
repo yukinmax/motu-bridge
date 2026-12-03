@@ -70,6 +70,19 @@ def panel(request, panel_settings, recorder) -> RecordingPanel:
 
 
 @pytest.fixture
+def connected_panel(panel) -> RecordingPanel:
+    """The panel fixture, marked as connected. It still records what it sends."""
+    panel.connected = True
+    return panel
+
+
+@pytest.fixture
+def no_feedback_delay(monkeypatch) -> None:
+    """No wait before the feedback is re-sent after the panel wakes up."""
+    monkeypatch.setattr(raw_panel, "_WAKE_FEEDBACK_DELAY", 0)
+
+
+@pytest.fixture
 async def panel_server() -> AsyncIterator[PanelServer]:
     """A PanelServer, the device side, listening on a free local port."""
     server = PanelServer()

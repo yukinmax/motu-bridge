@@ -21,3 +21,17 @@ def raw_panel_sent_line(message: list) -> str:
     """The line RawPanel.send() writes to the panel for a message, which is what a
     PanelServer records."""
     return json.dumps(message, separators=(",", ":"))
+
+
+# The lines a Raw Panel sends when a session starts: its model, its topology
+# with two components (ids 1 and 2) and a map entry for each of them.
+RAW_PANEL_MODEL_LINE = "_model=Air Fly"
+RAW_PANEL_TOPOLOGY_LINE = (
+    '_panelTopology_HWC={"HWc":[{"id":1,"type":15},{"id":2,"type":15}]}'
+)
+RAW_PANEL_MAP_LINES = ["map=1:1", "map=2:2"]
+RAW_PANEL_SESSION_START_LINES = [
+    RAW_PANEL_MODEL_LINE,
+    RAW_PANEL_TOPOLOGY_LINE,
+    *RAW_PANEL_MAP_LINES,
+]

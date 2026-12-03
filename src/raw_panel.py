@@ -27,11 +27,27 @@ _USER_TIMEOUT_MS = 10_000  # unacknowledged data closes the connection after thi
 # HWCExtended Interpretation value for fader position.
 _FADER_INTERPRETATION = 5
 
+# Panel messages that can complete the session start (see RawPanel.ready).
+_SESSION_START_COMMANDS = frozenset({"_model", "_panelTopology_HWC", "map"})
+# Bit 31 of a map value: the control is available but off-screen.
+_OFFSCREEN_FLAG = 1 << 31
+
 
 class FeedbackHandler(Protocol):
     """Re-sends all panel feedback, such as after the panel connects or wakes."""
 
     async def init_feedback(self) -> None: ...
+
+
+def available_hwcid(map_value: str) -> int | None:
+    """The id that events and feedback use for a map value, or None if the
+    control is not available. A panel may map a control to any id, and bit 31
+    flags a control that is off-screen, so it is masked off."""
+    try:
+        hwcid = int(map_value) & ~_OFFSCREEN_FLAG
+    except ValueError:
+        return None
+    return hwcid or None
 
 
 def normalize_hwc_value(value: str) -> str:
@@ -95,6 +111,7 @@ class RawPanel:
         }
         self._panel_map = {}
         self._panel_topology = {"svgbase": None, "HWC": None}
+        self._ready_event = asyncio.Event()
         self.panel_brightness_leds = panel_brightness_leds
         self.panel_brightness_oleds = panel_brightness_oleds
         self.panel_dimmed_gain = panel_dimmed_gain
@@ -123,6 +140,48 @@ class RawPanel:
         self._wakeup_min_interval = wakeup_min_interval
         self._change_handlers = ChangeHandlers()
         self._feedback_handler: FeedbackHandler | None = None
+
+    @property
+    def ready(self) -> bool:
+        """Whether the session start is done on this connection: the panel has
+        sent its model, its topology and a map entry for every component in the
+        topology. Only a disconnect clears it, so the panel's sleep state and
+        later map or topology updates do not."""
+        return self._ready_event.is_set()
+
+    @property
+    def available_hwcids(self) -> frozenset[int]:
+        """The ids that events and feedback use for the controls the panel
+        reports as available, from its map."""
+        hwcids = (available_hwcid(value) for value in self._panel_map.values())
+        return frozenset(hwcid for hwcid in hwcids if hwcid is not None)
+
+    async def wait_ready(self) -> None:
+        """Wait until the panel is ready."""
+        await self._ready_event.wait()
+
+    def _session_started(self) -> bool:
+        topology = self._panel_topology["HWC"]
+        if self.info["model"] is None or topology is None:
+            return False
+        # The id of a component is the key of its map entry.
+        hwcids = (component.get("id") for component in topology.get("HWc", []))
+        return all(
+            str(hwcid) in self._panel_map for hwcid in hwcids if hwcid is not None
+        )
+
+    def _refresh_ready(self) -> None:
+        """Set the ready event when the session start is done, and clear it
+        when the connection is gone. This is the only code that writes it."""
+        ready = self.connected and (self.ready or self._session_started())
+        if ready == self.ready:
+            return
+        if ready:
+            self._ready_event.set()
+            logger.info("Raw Panel %s is ready", self.host)
+        else:
+            self._ready_event.clear()
+            logger.info("Raw Panel %s is not ready", self.host)
 
     def _update_sys_stat(self, value: str) -> None:
         self._sys_stat = value
@@ -355,6 +414,7 @@ class RawPanel:
         self._reader = None
         self._writer = None
         self.connected = False
+        self._refresh_ready()
 
         try:
             if writer is not None:
@@ -378,8 +438,11 @@ class RawPanel:
             self._disconnect_in_progress = False
 
     def _purge_panel_state(self) -> None:
+        """Forget what the panel reported on the connection that was lost."""
         for key in self.info:
             self.info[key] = None
+        self._panel_map.clear()
+        self._panel_topology.update(svgbase=None, HWC=None)
         logger.info("Panel info was purged")
 
     async def handle_lost_connection(self) -> None:
@@ -435,6 +498,8 @@ class RawPanel:
             await cmd(*params)
         else:
             cmd(*params)
+        if command in _SESSION_START_COMMANDS:
+            self._refresh_ready()
 
     async def process_buffers(self) -> None:
         logger.info("Processing buffered hardware changes...")

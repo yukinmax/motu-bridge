@@ -9,7 +9,13 @@ from pytest import param
 
 import raw_panel
 from fakes import RecordingHandler, RecordingPanel
-from helpers import raw_panel_sent_line
+from helpers import (
+    RAW_PANEL_MAP_LINES,
+    RAW_PANEL_MODEL_LINE,
+    RAW_PANEL_SESSION_START_LINES,
+    RAW_PANEL_TOPOLOGY_LINE,
+    raw_panel_sent_line,
+)
 
 INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
 
@@ -222,13 +228,177 @@ async def test_handle_request_ignores(panel, request_line):
     assert panel._hw_change_buffer == {}
 
 
-async def test_handle_request_wake_inits_feedback(panel, recorder, monkeypatch):
-    monkeypatch.setattr(raw_panel, "_WAKE_FEEDBACK_DELAY", 0)
+async def test_handle_request_wake_inits_feedback(panel, recorder, no_feedback_delay):
     panel.set_feedback_handler(recorder)
     await panel.handle_request("_isSleeping=1")
     assert (panel.info["isSleeping"], recorder.inits) == (True, 0)
     await panel.handle_request("_isSleeping=0")
     assert (panel.info["isSleeping"], recorder.inits) == (False, 1)
+
+
+# ---------------------------------------------------------------------------
+# Readiness: the session start is done on this connection
+# ---------------------------------------------------------------------------
+
+
+async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None:
+    """Handle the lines as if the Raw Panel had sent them to the bridge."""
+    for line in lines:
+        await panel.handle_request(line)
+
+
+@pytest.mark.parametrize(
+    ("lines", "ready"),
+    [
+        param(
+            RAW_PANEL_SESSION_START_LINES,
+            True,
+            id="model-topology-and-map",
+        ),
+        param(
+            [*RAW_PANEL_MAP_LINES, RAW_PANEL_TOPOLOGY_LINE, RAW_PANEL_MODEL_LINE],
+            True,
+            id="map-first",
+        ),
+        param([RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], False, id="no-model"),
+        param([RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], False, id="no-topology"),
+        param([RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], False, id="no-map"),
+        param(
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE, "map=1:1"],
+            False,
+            id="map-lacks-a-component",
+        ),
+        param(
+            [
+                RAW_PANEL_MODEL_LINE,
+                RAW_PANEL_TOPOLOGY_LINE,
+                *RAW_PANEL_MAP_LINES,
+                "map=9:9",
+            ],
+            True,
+            id="extra-map-entry",
+        ),
+        param(
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE, "map=1:0", "map=2:0"],
+            True,
+            id="all-controls-unavailable",
+        ),
+        param(
+            [RAW_PANEL_MODEL_LINE, '_panelTopology_HWC={"HWc":[]}'],
+            True,
+            id="no-components",
+        ),
+        param(
+            [
+                RAW_PANEL_MODEL_LINE,
+                '_panelTopology_HWC={"HWc":[{"txt":"x"},{"id":1}]}',
+                "map=1:1",
+            ],
+            True,
+            id="component-without-an-id",
+        ),
+    ],
+)
+async def test_ready_when_the_session_start_is_done(connected_panel, lines, ready):
+    await handle_raw_panel_lines(connected_panel, *lines)
+    assert connected_panel.ready is ready
+
+
+async def test_not_ready_while_the_panel_is_not_connected(panel):
+    await handle_raw_panel_lines(panel, *RAW_PANEL_SESSION_START_LINES)
+    assert not panel.ready
+
+
+async def test_ready_is_logged_once(connected_panel, caplog):
+    with caplog.at_level(logging.INFO, logger="raw_panel"):
+        await handle_raw_panel_lines(
+            connected_panel,
+            RAW_PANEL_MODEL_LINE,
+            RAW_PANEL_TOPOLOGY_LINE,
+            *RAW_PANEL_MAP_LINES,
+            "map=9:9",
+        )
+    assert caplog.text.count("is ready") == 1
+
+
+async def test_sleep_does_not_change_ready(connected_panel, no_feedback_delay):
+    """A sleeping panel reports its map entries as 0, and keeps its session."""
+    await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
+    await handle_raw_panel_lines(connected_panel, "_isSleeping=1", "map=1:0", "map=2:0")
+    assert connected_panel.ready
+    await handle_raw_panel_lines(connected_panel, "_isSleeping=0", *RAW_PANEL_MAP_LINES)
+    assert connected_panel.ready
+
+
+async def test_ready_stays_set_when_the_topology_grows(connected_panel):
+    await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
+    await handle_raw_panel_lines(
+        connected_panel, '_panelTopology_HWC={"HWc":[{"id":3}]}'
+    )
+    assert connected_panel.ready
+
+
+async def test_wait_ready_waits_for_the_session_start(connected_panel):
+    *first_map_lines, last_map_line = RAW_PANEL_MAP_LINES
+    await handle_raw_panel_lines(
+        connected_panel,
+        RAW_PANEL_MODEL_LINE,
+        RAW_PANEL_TOPOLOGY_LINE,
+        *first_map_lines,
+    )
+    waiting = asyncio.create_task(connected_panel.wait_ready())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    await handle_raw_panel_lines(connected_panel, last_map_line)
+    async with asyncio.timeout(1):
+        await waiting
+    assert connected_panel.ready
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["keep-state", "purge-state"])
+async def test_disconnecting_clears_ready(connected_panel, purge):
+    await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
+    await connected_panel.disconnect(purge=purge)
+    assert (connected_panel.connected, connected_panel.ready) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        param([RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], id="model-is-forgotten"),
+        param([RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], id="topology-is-forgotten"),
+        param([RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], id="map-is-forgotten"),
+    ],
+)
+async def test_a_new_connection_needs_its_own_session_start(connected_panel, lines):
+    """After a purge, only what the panel sends again counts."""
+    await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
+    await connected_panel.disconnect(purge=True)
+    connected_panel.connected = True
+    await handle_raw_panel_lines(connected_panel, *lines)
+    assert not connected_panel.ready
+
+
+async def test_available_hwcids_lists_each_id_once(panel):
+    """The ids that events and feedback use: a control mapped to another id
+    counts under it, controls that share an id count once, and absent controls
+    do not count."""
+    await handle_raw_panel_lines(panel, "map=1:1", "map=2:23", "map=3:0", "map=5:23")
+    assert panel.available_hwcids == {1, 23}
+
+
+@pytest.mark.parametrize(
+    ("map_value", "hwcid"),
+    [
+        param("5", 5, id="plain"),
+        param("2147483653", 5, id="off-screen-flag-masked"),
+        param("0", None, id="absent"),
+        param("2147483648", None, id="off-screen-flag-only"),
+        param("x", None, id="not-a-number"),
+    ],
+)
+def test_available_hwcid_of_a_map_value(map_value, hwcid):
+    assert raw_panel.available_hwcid(map_value) == hwcid
 
 
 async def test_process_buffers_sends_the_latest_change(panel, recorder):
