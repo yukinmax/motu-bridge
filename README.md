@@ -17,7 +17,7 @@ It is an asyncio service built on [Quart](https://quart.palletsprojects.com/), s
 - Displays showing the current level in dB
 - Level meters with peak hold, in pre-fader or post-fader mode (post-fader meters follow the send level and mute state), updated only when a channel's level or peak changes
 - Echo suppression, so a fader position is not sent back to the control that just moved it
-- Panel sleep and wake handling: the panel sleep timeout is configured on connect, activity wakes the panel, and the feedback state is re-sent after it wakes up
+- Panel sleep and wake handling: the panel sleep timeout is configured on connect, activity wakes the panel, and the feedback is re-sent, in one write, for the controls that appear in the panel's map after it connects, reconnects or wakes up
 - Panel connection resilience: TCP keepalive, `TCP_NODELAY`, automatic reconnect and lost-connection handling
 - Panel feedback is batched into as few writes as possible
 - REST API for reading and changing every MOTU mixer control, validated against the control specifications published by the interface

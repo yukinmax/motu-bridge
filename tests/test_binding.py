@@ -1,5 +1,7 @@
 """Panel tapers, binding maps and the panel ↔ MOTU controllers."""
 
+import json
+import logging
 import math
 
 import pytest
@@ -7,8 +9,16 @@ from pytest import param
 
 import binding
 import motu
-from feeds import FEED_METERS
-from helpers import METER_PATH, MUTE_PATH, SEND_PATH
+from feeds import FEED_METERS, FEED_PANEL_MAP
+from helpers import (
+    METER_PATH,
+    MUTE_PATH,
+    RAW_PANEL_MODEL_LINE,
+    SEND_PATH,
+    handle_raw_panel_lines,
+    handle_raw_panel_lines_one_per_turn,
+    wait_until_panel_hwcids_availability_reported,
+)
 from mixer import MixerService
 
 SOLO_PATH = "mix/chan/0/matrix/solo"
@@ -18,12 +28,18 @@ OVERRIDE_PATH = binding.OVERRIDE_PATH
 FADER_HWC = 13
 DISPLAY_HWC = 29
 METER_HWC = 37
+OTHER_METER_HWC = 38
 TOGGLED_LEVEL_HWC = "63.4"
 LOUD_TOGGLED_LEVEL_HWC = "63.5"
 MUTE_BUTTON_HWC = 1
 SOLO_BUTTON_HWC = 2
 OVERRIDE_BUTTON_HWC = 80
 OTHER_OVERRIDE_BUTTON_HWC = 81
+ALL_CONTROLS = [FADER_HWC, DISPLAY_HWC, MUTE_BUTTON_HWC, OVERRIDE_BUTTON_HWC]
+
+# A control whose datastore path the store lacks, and its hwcid.
+MISSING_PATH = "mix/chan/9/matrix/mute"
+MISSING_PATH_HWC = 99
 
 # Fader positions and gains worked out from the tapers' breakpoints:
 # FADER_TAPER is linear in dB from 125 (-30 dB) to 1000 (+12 dB),
@@ -199,6 +215,27 @@ def controller(store, http, panel) -> binding.MotuController:
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 
 
+def _sent_panel_states(sent: list) -> list[dict]:
+    """The states of the messages sent to the panel, with batches flattened."""
+    states = []
+    for message in sent:
+        if isinstance(message, list):
+            states.extend(state for item in message for state in item.get("States", []))
+        else:
+            states.append(message)
+    return states
+
+
+def _meter_hwcids(sent: list) -> list[int]:
+    """The hwcids of the meter frames sent to the panel."""
+    return [
+        hwcid
+        for state in _sent_panel_states(sent)
+        if "Processors" in state
+        for hwcid in state["HWCIDs"]
+    ]
+
+
 def _feedback(sent: list) -> list[tuple[int, str, object]]:
     """(hwcid, field, value) for each fader position, text line and button
     state sent to the panel, in order.
@@ -206,14 +243,8 @@ def _feedback(sent: list) -> list[tuple[int, str, object]]:
     A message is one state, or a batch [{"States": [...]}] from batch_hwc whose
     states may each list several hwcids. Commands such as wakeup are left out.
     """
-    states = []
-    for message in sent:
-        if isinstance(message, list):
-            states.extend(state for item in message for state in item.get("States", []))
-        else:
-            states.append(message)
     out = []
-    for state in states:
+    for state in _sent_panel_states(sent):
         for hwcid in state["HWCIDs"]:
             if "HWCExtended" in state:
                 out.append((hwcid, "fader", state["HWCExtended"].get("Value", 0)))
@@ -446,21 +477,65 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
     ]
 
 
-async def test_panel_controller_init_feedback(store, panel, http, caplog):
-    """init_feedback sends every mapped datastore value with its full style,
-    then a meter frame even though nothing changed. A path the datastore lacks
-    is logged once."""
-    missing = "mix/chan/9/matrix/mute"
-    feedback = _panel_controller(
+def _mono_meter_display(hwcid: int) -> dict:
+    """The feedback target of a mono meter display on channel 0."""
+    return {"hwcid": hwcid, "channels": [0], "audio_meter": {"mono": True}}
+
+
+@pytest.mark.parametrize(
+    ("hwcids", "feedback", "meters", "warns", "logged"),
+    [
+        param(
+            {*ALL_CONTROLS, METER_HWC, OTHER_METER_HWC, MISSING_PATH_HWC},
+            [
+                (FADER_HWC, "fader", FADER_UNITY),
+                (FADER_HWC, "mode", 4),
+                (DISPLAY_HWC, "text", "  0.0"),
+                (MUTE_BUTTON_HWC, "mode", 0),
+                (OVERRIDE_BUTTON_HWC, "mode", 4),
+            ],
+            [METER_HWC, OTHER_METER_HWC],
+            True,
+            sorted([*ALL_CONTROLS, METER_HWC, OTHER_METER_HWC]),
+            id="all-controls",
+        ),
+        param(
+            {FADER_HWC},
+            [(FADER_HWC, "fader", FADER_UNITY), (FADER_HWC, "mode", 4)],
+            [],
+            False,
+            [FADER_HWC],
+            id="a-fader",
+        ),
+        param(
+            {MUTE_BUTTON_HWC},
+            [(MUTE_BUTTON_HWC, "mode", 0)],
+            [],
+            False,
+            [MUTE_BUTTON_HWC],
+            id="a-button",
+        ),
+        param({METER_HWC}, [], [METER_HWC], False, [METER_HWC], id="a-meter"),
+        param({MISSING_PATH_HWC}, [], [], True, [], id="path-the-datastore-lacks"),
+        param({500}, [], [], False, [], id="control-without-feedback"),
+    ],
+)
+async def test_panel_controller_resends_the_feedback_of_the_given_controls(
+    store, panel, http, caplog, hwcids, feedback, meters, warns, logged
+):
+    """The controls that appear in the panel map get every mapped datastore
+    value with its full style and a meter frame even though nothing changed, in
+    one write. A path the datastore lacks is logged once. The info log names the
+    controls whose feedback was built, and is left out when nothing is sent."""
+    controller = _panel_controller(
         {
             **FEEDBACK,
-            missing: {"button": {"hwcid": 99, "mode": {"state": (4, 0)}}},
+            MISSING_PATH: {
+                "button": {"hwcid": MISSING_PATH_HWC, "mode": {"state": (4, 0)}}
+            },
             METER_PATH: {
-                "display1": {
-                    "hwcid": METER_HWC,
-                    "channels": [0],
-                    "audio_meter": {"mono": True},
-                }
+                "display1": _mono_meter_display(METER_HWC),
+                "display2": _mono_meter_display(OTHER_METER_HWC),
             },
         },
         panel=panel,
@@ -472,17 +547,92 @@ async def test_panel_controller_init_feedback(store, panel, http, caplog):
             for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
         },
     )
-    await feedback.init_feedback()
-    assert _feedback(panel.sent) == [
-        (FADER_HWC, "fader", FADER_UNITY),
-        (FADER_HWC, "mode", 4),
-        (DISPLAY_HWC, "text", "  0.0"),
-        (MUTE_BUTTON_HWC, "mode", 0),
-        (OVERRIDE_BUTTON_HWC, "mode", 4),
-    ]
-    assert panel.sent[-2:] == [
-        panel.cmd_wakeup(),
-        panel.hwc_meter(METER_HWC, mono=True, data1=METER_UNITY, peak1=METER_UNITY),
-    ]
+    with caplog.at_level(logging.INFO, logger="binding"):
+        await controller.on_change({"hwcids": hwcids}, feed=FEED_PANEL_MAP)
+    writes = [message for message in panel.sent if message != panel.cmd_wakeup()]
+    assert len(writes) == (1 if feedback or meters else 0)
+    assert _feedback(panel.sent) == feedback
+    assert _meter_hwcids(panel.sent) == meters
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert warnings == [f"Path {missing} is not available"]
+    assert warnings == ([f"Path {MISSING_PATH} is not available"] if warns else [])
+    logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Sending the panel feedback")
+    ]
+    assert logs == ([f"Sending the panel feedback for {logged}"] if logged else [])
+
+
+@pytest.mark.parametrize(
+    ("appeared", "meter_resent"),
+    [
+        param({FADER_HWC}, False, id="a-fader"),
+        param({METER_HWC}, True, id="the-meter"),
+    ],
+)
+async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
+    store, panel, http, appeared, meter_resent
+):
+    """Re-sending the feedback of controls that include no meter keeps the last
+    peaks, so the next live meter update with the same samples sends nothing.
+    Re-sending a meter forces it out even though its samples are unchanged."""
+    controller = _panel_controller(
+        {
+            **FEEDBACK,
+            METER_PATH: {"display1": _mono_meter_display(METER_HWC)},
+        },
+        panel=panel,
+        datastore=store,
+        http=http,
+        # Slot 0 is the previous slot of slot 1, and both hold the same sample.
+        meters_data={
+            f"{METER_PATH}/0": [motu.METER_SCALE],
+            f"{METER_PATH}/1": [motu.METER_SCALE],
+            f"{METER_PATH}/peaks": [motu.METER_SCALE],
+        },
+    )
+    controller._ms.current_index = 1
+    live_update = {
+        f"{METER_PATH}/1": [motu.METER_SCALE],
+        f"{METER_PATH}/peaks": [motu.METER_SCALE],
+    }
+    await controller.on_change(live_update, feed=FEED_METERS)
+    assert _meter_hwcids(panel.sent) == [METER_HWC]
+
+    panel.sent.clear()
+    await controller.on_change({"hwcids": appeared}, feed=FEED_PANEL_MAP)
+    assert _meter_hwcids(panel.sent) == ([METER_HWC] if meter_resent else [])
+
+    panel.sent.clear()
+    await controller.on_change(live_update, feed=FEED_METERS)
+    assert _meter_hwcids(panel.sent) == []
+
+
+async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
+    store, connected_panel, http, short_availability_report_settle_delay
+):
+    """The controller is subscribed to the panel map as api.py does it. The map
+    lines of a new connection and of a wake-up each end in one write."""
+    controller = _panel_controller(
+        FEEDBACK, panel=connected_panel, datastore=store, http=http
+    )
+    connected_panel.add_change_handler(controller, feeds={FEED_PANEL_MAP})
+    topology = {"HWc": [{"id": hwcid} for hwcid in ALL_CONTROLS]}
+    session_start = [
+        RAW_PANEL_MODEL_LINE,
+        f"_panelTopology_HWC={json.dumps(topology)}",
+        *[f"map={hwcid}:{hwcid}" for hwcid in ALL_CONTROLS],
+    ]
+    await handle_raw_panel_lines_one_per_turn(connected_panel, *session_start)
+    await wait_until_panel_hwcids_availability_reported(connected_panel)
+    assert len(connected_panel.sent) == 1
+    first_write = _feedback(connected_panel.sent)
+    assert {hwcid for hwcid, _, _ in first_write} == set(ALL_CONTROLS)
+
+    sleeping = [f"map={hwcid}:0" for hwcid in ALL_CONTROLS]
+    await handle_raw_panel_lines(connected_panel, "_isSleeping=1", *sleeping)
+    await handle_raw_panel_lines(connected_panel, "_isSleeping=0")
+    await handle_raw_panel_lines_one_per_turn(connected_panel, *session_start[2:])
+    await wait_until_panel_hwcids_availability_reported(connected_panel)
+    assert len(connected_panel.sent) == 2
+    assert _feedback(connected_panel.sent[1:]) == first_write

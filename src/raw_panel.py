@@ -7,14 +7,15 @@ import logging
 import socket
 import time
 from collections.abc import Collection
-from typing import Protocol
 
-from feeds import FEED_PANEL_EVENTS, ChangeHandler, ChangeHandlers
+from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
 
 _STATE_POLL_INTERVAL = 0.1  # seconds between checks while waiting for the panel
-_WAKE_FEEDBACK_DELAY = 1.0  # seconds to let the panel settle after waking up
+_AVAILABILITY_REPORT_SETTLE_DELAY = (
+    0.1  # seconds without a new map entry before the new ones are reported
+)
 _CLOSE_TIMEOUT = 2  # seconds to wait for a graceful disconnect
 
 # TCP keepalive: a dead connection is detected in about 19 s
@@ -31,12 +32,6 @@ _FADER_INTERPRETATION = 5
 _SESSION_START_COMMANDS = frozenset({"_model", "_panelTopology_HWC", "map"})
 # Bit 31 of a map value: the control is available but off-screen.
 _OFFSCREEN_FLAG = 1 << 31
-
-
-class FeedbackHandler(Protocol):
-    """Re-sends all panel feedback, such as after the panel connects or wakes."""
-
-    async def init_feedback(self) -> None: ...
 
 
 def available_hwcid(map_value: str) -> int | None:
@@ -139,7 +134,11 @@ class RawPanel:
         self._last_wakeup = 0.0
         self._wakeup_min_interval = wakeup_min_interval
         self._change_handlers = ChangeHandlers()
-        self._feedback_handler: FeedbackHandler | None = None
+        # The ids that became available in the map and are not reported yet, when
+        # the last one did, and the task that reports them.
+        self._availability_report_hwcids: set[int] = set()
+        self._availability_report_last_added_at = 0.0
+        self._availability_report_task: asyncio.Task | None = None
 
     @property
     def ready(self) -> bool:
@@ -211,7 +210,7 @@ class RawPanel:
     def _update_support(self, value: str) -> None:
         self.info["support"] = value
 
-    async def _update_is_sleeping(self, value: str) -> None:
+    def _update_is_sleeping(self, value: str) -> None:
         prev_state = self.info["isSleeping"]
         new_state = bool(int(value))
         if new_state == prev_state:
@@ -222,11 +221,6 @@ class RawPanel:
             sleep_state_str = f"{new_state}"
         logger.info("Sleeping: %s", sleep_state_str)
         self.info["isSleeping"] = new_state
-        if not new_state and (prev_state or prev_state is None):
-            # Init feedback only after panel wakes up or initializes
-            await asyncio.sleep(_WAKE_FEEDBACK_DELAY)
-            if self._feedback_handler is not None:
-                await self._feedback_handler.init_feedback()
 
     def _update_panel_sleep_timeout(self, value: str) -> None:
         prev_state = self.info["panel_sleep_timeout"]
@@ -248,7 +242,48 @@ class RawPanel:
 
     def _update_map(self, value: str) -> None:
         k, v = value.split(":")
+        hwcid = available_hwcid(v)
+        if hwcid is not None and hwcid != available_hwcid(self._panel_map.get(k, "0")):
+            self._availability_report_hwcids.add(hwcid)
+            self._availability_report_last_added_at = time.perf_counter()
+            if self._availability_report_task is None:
+                self._availability_report_task = asyncio.create_task(
+                    self._availability_report()
+                )
         self._panel_map[k] = v
+
+    async def _availability_report(self) -> None:
+        """Report the ids that became available in the map as one change, when
+        the panel is ready and no more have arrived for
+        _AVAILABILITY_REPORT_SETTLE_DELAY. A burst of map entries, such as the
+        whole map of a new connection or of a panel that wakes up, is one
+        change."""
+        try:
+            while self._availability_report_hwcids:
+                await self._ready_event.wait()
+                quiet = time.perf_counter() - self._availability_report_last_added_at
+                if quiet < _AVAILABILITY_REPORT_SETTLE_DELAY:
+                    await asyncio.sleep(_AVAILABILITY_REPORT_SETTLE_DELAY - quiet)
+                    continue
+                hwcids = frozenset(self._availability_report_hwcids)
+                self._availability_report_hwcids.clear()
+                try:
+                    await self._change_handlers.on_change(
+                        {"hwcids": hwcids}, feed=FEED_PANEL_MAP
+                    )
+                except Exception:
+                    logger.exception("Failed to process map change %s", sorted(hwcids))
+        finally:
+            if self._availability_report_task is asyncio.current_task():
+                self._availability_report_task = None
+
+    def _cancel_availability_report(self) -> None:
+        """Drop the ids that are not reported yet. A handler may disconnect from
+        the report task itself, which then must not cancel itself."""
+        self._availability_report_hwcids.clear()
+        task, self._availability_report_task = self._availability_report_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
 
     def _update_panel_topology_svgbase(self, value: str) -> None:
         self._panel_topology["svgbase"] = value
@@ -312,10 +347,6 @@ class RawPanel:
         self, handler: ChangeHandler, *, feeds: Collection[str] | None = None
     ) -> None:
         self._change_handlers.add(handler, feeds=feeds)
-
-    def set_feedback_handler(self, handler: FeedbackHandler) -> None:
-        """Attach the handler that re-sends feedback after a connect or wake."""
-        self._feedback_handler = handler
 
     async def connect(
         self,
@@ -415,6 +446,7 @@ class RawPanel:
         self._writer = None
         self.connected = False
         self._refresh_ready()
+        self._cancel_availability_report()
 
         try:
             if writer is not None:

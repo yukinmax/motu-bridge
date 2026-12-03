@@ -10,6 +10,11 @@ import pytest
 
 import raw_panel
 from fakes import FakeHTTP, FakeStore, PanelServer, RecordingHandler, RecordingPanel
+from helpers import (
+    RAW_PANEL_EMPTY_TOPOLOGY_LINE,
+    RAW_PANEL_MODEL_LINE,
+    handle_raw_panel_lines,
+)
 
 DATASTORE = json.loads((Path(__file__).parent / "fixtures/datastore.json").read_text())
 
@@ -77,9 +82,19 @@ def connected_panel(panel) -> RecordingPanel:
 
 
 @pytest.fixture
-def no_feedback_delay(monkeypatch) -> None:
-    """No wait before the feedback is re-sent after the panel wakes up."""
-    monkeypatch.setattr(raw_panel, "_WAKE_FEEDBACK_DELAY", 0)
+async def ready_panel(connected_panel) -> RecordingPanel:
+    """The connected panel after its session start, with no components."""
+    await handle_raw_panel_lines(
+        connected_panel, RAW_PANEL_MODEL_LINE, RAW_PANEL_EMPTY_TOPOLOGY_LINE
+    )
+    return connected_panel
+
+
+@pytest.fixture
+def short_availability_report_settle_delay(monkeypatch) -> None:
+    """A short wait before the panel reports the controls that appeared in its
+    map, so that a test waits for it without slowing the suite."""
+    monkeypatch.setattr(raw_panel, "_AVAILABILITY_REPORT_SETTLE_DELAY", 0.02)
 
 
 @pytest.fixture
