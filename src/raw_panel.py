@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _STATE_POLL_INTERVAL = 0.1  # seconds between checks while waiting for the panel
 _AVAILABILITY_REPORT_SETTLE_DELAY = (
-    1.0  # seconds without a new map entry before the new ones are reported
+    0.1  # seconds without a new map entry before the new ones are reported
 )
 _CLOSE_TIMEOUT = 2  # seconds to wait for a graceful disconnect
 
