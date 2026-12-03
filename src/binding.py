@@ -547,10 +547,10 @@ class PanelController:
             await self._panel.send(batched)
 
     async def _process_data_feedback(
-        self, d: dict, *, origin: str | None = None, init: bool = False
+        self, d: dict, *, origin: str | None = None
     ) -> None:
         # TODO: Consider waking the panel
-        await self._send(self._data_feedback(d, origin=origin, init=init))
+        await self._send(self._data_feedback(d, origin=origin))
 
     def _data_feedback(
         self,
