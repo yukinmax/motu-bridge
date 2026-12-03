@@ -11,7 +11,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 import mixer
 import motu
-from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS
+from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS, FEED_PANEL_MAP
 
 logger = logging.getLogger(__name__)
 
@@ -413,15 +413,20 @@ class PanelController:
             await self._process_data_feedback(data, origin=origin)
         elif feed == FEED_METERS:
             await self._process_meters_feedback(data)
+        elif feed == FEED_PANEL_MAP:
+            await self._resend_feedback(data["hwcids"])
         else:
             logger.debug("PanelController: ignore feed=%s", feed)
 
-    async def init_feedback(self) -> None:
-        """Seed panel from current MOTU snapshots."""
-        logger.info("Initializing the panel feedback")
+    async def _resend_feedback(self, hwcids: Collection[int]) -> None:
+        """Seed the controls with these ids from the current MOTU snapshots, in
+        one write."""
         dd = {}
         md = {}
         for path, targets in self._map.items():
+            targets = [target for target in targets if target.hwcid in hwcids]
+            if not targets:
+                continue
             if any(target.kind == "meter" for target in targets):
                 for i in [str(s) for s in range(motu.METER_SLOTS)] + ["peaks"]:
                     m_path = f"{path}/{i}"
@@ -437,11 +442,18 @@ class PanelController:
                 continue
             dd[path] = v
         logger.debug("Init datastore feedback %s", dd)
-        await self._process_data_feedback(dd, init=True)
+        messages = self._data_feedback(dd, init=True, hwcids=hwcids)
         logger.debug("Init meters feedback %s", md)
-        # Force the controller to send data to all audio meters
-        self._last_peaks = None
-        await self._process_meters_feedback(md)
+        # Force the appeared meters to be sent even if unchanged. With no meter
+        # data to re-send, keep the last peaks so the next live update skips
+        # unchanged meters.
+        if md:
+            self._last_peaks = None
+        messages += await self._meter_feedback(md, hwcids=hwcids)
+        sent_hwcids = {hwcid for message in messages for hwcid in message["HWCIDs"]}
+        if sent_hwcids:
+            logger.info("Sending the panel feedback for %s", sorted(sent_hwcids))
+        await self._send(messages)
 
     @staticmethod
     def _is_status_dependent(style: dict | None) -> bool:
@@ -529,10 +541,27 @@ class PanelController:
             **txt,
         )
 
+    async def _send(self, messages: list[dict]) -> None:
+        batched = self._panel.batch_hwc(messages)
+        if batched is not None:
+            await self._panel.send(batched)
+
     async def _process_data_feedback(
         self, d: dict, *, origin: str | None = None, init: bool = False
     ) -> None:
         # TODO: Consider waking the panel
+        await self._send(self._data_feedback(d, origin=origin, init=init))
+
+    def _data_feedback(
+        self,
+        d: dict,
+        *,
+        origin: str | None = None,
+        init: bool = False,
+        hwcids: Collection[int] | None = None,
+    ) -> list[dict]:
+        """The panel messages for a datastore diff, for the controls in hwcids
+        or for all of them."""
         # TODO: Only change display text during feedback init
         messages = []
         for path, value in d.items():
@@ -543,6 +572,8 @@ class PanelController:
             if path.rsplit("/", 1)[-1] in ("mute", "fader", "send"):
                 self._update_meter_multiplier_for_path(path)
             for target in mapping:
+                if hwcids is not None and target.hwcid not in hwcids:
+                    continue
                 handler = self._kind_handlers.get(target.kind)
                 if handler is None:
                     logger.debug(
@@ -555,9 +586,7 @@ class PanelController:
                 msg = handler(target, value, echo=echo, init=init)
                 if msg:
                     messages.append(msg)
-        batched = self._panel.batch_hwc(messages)
-        if batched is not None:
-            await self._panel.send(batched)
+        return messages
 
     def _calculate_meter_multiplier(self, target: FeedbackTarget) -> float | None:
         if target.pre_fader:
@@ -656,16 +685,25 @@ class PanelController:
         return bundle
 
     async def _process_meters_feedback(self, d: dict) -> None:
+        await self._send(await self._meter_feedback(d))
+
+    async def _meter_feedback(
+        self, d: dict, *, hwcids: Collection[int] | None = None
+    ) -> list[dict]:
+        """The panel messages for a meters diff, for the meters in hwcids or for
+        all of them."""
         # TODO: Only send audio_meter during feedback init
         self._panel.last_activity = time.perf_counter()
         displays = self._meter_targets
         if not displays:
             logger.warning("path mix/level is not mapped")
-            return
+            return []
+        if hwcids is not None:
+            displays = tuple(target for target in displays if target.hwcid in hwcids)
 
         level_samples, peak_samples = self._split_meter_payload(d)
         if level_samples is None:
-            return
+            return []
         prev_levels = self._ms.previous_levels
         prev_peaks = self._last_peaks
         await self._panel.wakeup()
@@ -709,8 +747,6 @@ class PanelController:
                     **audio_meter,
                 )
             )
-        batched = self._panel.batch_hwc(messages)
-        if batched is not None:
-            await self._panel.send(batched)
         if peak_samples is not None:
             self._last_peaks = peak_samples
+        return messages

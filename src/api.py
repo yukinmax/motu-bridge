@@ -12,7 +12,7 @@ import mappings
 import mixer
 import motu
 import raw_panel
-from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS
+from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS, FEED_PANEL_MAP
 from settings import settings
 
 MIX_ROUTE = "/api/v1/motu/mix/<path:path>"
@@ -95,7 +95,7 @@ panel_controller = binding.PanelController(
 )
 
 skaarhoj_panel.add_change_handler(motu_controller, feeds={FEED_PANEL_EVENTS})
-skaarhoj_panel.set_feedback_handler(panel_controller)
+skaarhoj_panel.add_change_handler(panel_controller, feeds={FEED_PANEL_MAP})
 motu_ds.add_change_handler(panel_controller, feeds={FEED_DATASTORE})
 motu_ms.add_change_handler(panel_controller, feeds={FEED_METERS})
 

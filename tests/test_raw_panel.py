@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import socket
+from unittest.mock import AsyncMock
 
 import pytest
 from pytest import param
@@ -10,11 +11,14 @@ from pytest import param
 import raw_panel
 from fakes import RecordingHandler, RecordingPanel
 from helpers import (
+    RAW_PANEL_EMPTY_TOPOLOGY_LINE,
     RAW_PANEL_MAP_LINES,
     RAW_PANEL_MODEL_LINE,
     RAW_PANEL_SESSION_START_LINES,
     RAW_PANEL_TOPOLOGY_LINE,
+    handle_raw_panel_lines,
     raw_panel_sent_line,
+    wait_until_panel_hwcids_availability_reported,
 )
 
 INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
@@ -228,23 +232,26 @@ async def test_handle_request_ignores(panel, request_line):
     assert panel._hw_change_buffer == {}
 
 
-async def test_handle_request_wake_inits_feedback(panel, recorder, no_feedback_delay):
-    panel.set_feedback_handler(recorder)
+async def test_handle_request_tracks_the_sleep_state(panel):
     await panel.handle_request("_isSleeping=1")
-    assert (panel.info["isSleeping"], recorder.inits) == (True, 0)
+    assert panel.info["isSleeping"] is True
     await panel.handle_request("_isSleeping=0")
-    assert (panel.info["isSleeping"], recorder.inits) == (False, 1)
+    assert panel.info["isSleeping"] is False
+
+
+class DisconnectingHandler:
+    """A handler that disconnects the panel, as a failed send does."""
+
+    def __init__(self, panel: raw_panel.RawPanel) -> None:
+        self.panel = panel
+
+    async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
+        await self.panel.disconnect(purge=True)
 
 
 # ---------------------------------------------------------------------------
 # Readiness: the session start is done on this connection
 # ---------------------------------------------------------------------------
-
-
-async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None:
-    """Handle the lines as if the Raw Panel had sent them to the bridge."""
-    for line in lines:
-        await panel.handle_request(line)
 
 
 @pytest.mark.parametrize(
@@ -284,7 +291,7 @@ async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None
             id="all-controls-unavailable",
         ),
         param(
-            [RAW_PANEL_MODEL_LINE, '_panelTopology_HWC={"HWc":[]}'],
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_EMPTY_TOPOLOGY_LINE],
             True,
             id="no-components",
         ),
@@ -321,7 +328,7 @@ async def test_ready_is_logged_once(connected_panel, caplog):
     assert caplog.text.count("is ready") == 1
 
 
-async def test_sleep_does_not_change_ready(connected_panel, no_feedback_delay):
+async def test_sleep_does_not_change_ready(connected_panel):
     """A sleeping panel reports its map entries as 0, and keeps its session."""
     await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
     await handle_raw_panel_lines(connected_panel, "_isSleeping=1", "map=1:0", "map=2:0")
@@ -399,6 +406,155 @@ async def test_available_hwcids_lists_each_id_once(panel):
 )
 def test_available_hwcid_of_a_map_value(map_value, hwcid):
     assert raw_panel.available_hwcid(map_value) == hwcid
+
+
+# ---------------------------------------------------------------------------
+# Map changes: the controls that became available are reported once per burst
+# ---------------------------------------------------------------------------
+
+
+def map_change(*hwcids: int) -> tuple[dict, str, None]:
+    """The change that reports hwcids, as RecordingHandler records it."""
+    return {"hwcids": frozenset(hwcids)}, "panel_map", None
+
+
+async def test_a_connection_reports_its_whole_map_once(
+    connected_panel, recorder, short_map_settle_delay
+):
+    """The lines arrive one at a time, in more than one turn of the event loop."""
+    for line in RAW_PANEL_SESSION_START_LINES:
+        await connected_panel.handle_request(line)
+        await asyncio.sleep(0)
+    await wait_until_panel_hwcids_availability_reported(connected_panel)
+    assert recorder.changes == [map_change(1, 2)]
+
+
+async def test_a_wake_up_reports_its_whole_map_once(
+    ready_panel, recorder, short_map_settle_delay
+):
+    await handle_raw_panel_lines(ready_panel, "map=1:1", "map=2:2")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    recorder.changes.clear()
+    await handle_raw_panel_lines(ready_panel, "_isSleeping=1", "map=1:0", "map=2:0")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert recorder.changes == []
+    await handle_raw_panel_lines(ready_panel, "_isSleeping=0")
+    for line in ["map=1:1", "map=2:2"]:
+        await handle_raw_panel_lines(ready_panel, line)
+        await asyncio.sleep(0)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert recorder.changes == [map_change(1, 2)]
+
+
+async def test_a_late_control_is_reported_on_its_own(
+    ready_panel, recorder, short_map_settle_delay
+):
+    await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines(ready_panel, "map=2:0")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines(ready_panel, "map=2:2")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert recorder.changes == [map_change(1, 2), map_change(2)]
+
+
+@pytest.mark.parametrize(
+    ("before", "line", "reported_hwcids"),
+    [
+        param([], "map=1:1", {1}, id="new-entry"),
+        param(["map=1:0"], "map=1:1", {1}, id="absent-to-available"),
+        param(["map=1:1"], "map=1:1", set(), id="unchanged"),
+        param(["map=1:1"], "map=1:0", set(), id="becomes-absent"),
+        param([], "map=1:2147483649", {1}, id="off-screen-control"),
+        param([], "map=1:2147483648", set(), id="off-screen-flag-only"),
+        param(["map=1:2147483649"], "map=1:1", set(), id="comes-on-screen"),
+        param(["map=1:1"], "map=1:7", {7}, id="remapped"),
+    ],
+)
+async def test_which_map_lines_report_a_control(
+    ready_panel, recorder, short_map_settle_delay, before, line, reported_hwcids
+):
+    await handle_raw_panel_lines(ready_panel, *before)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    recorder.changes.clear()
+    await handle_raw_panel_lines(ready_panel, line)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert recorder.changes == (
+        [map_change(*reported_hwcids)] if reported_hwcids else []
+    )
+
+
+async def test_a_control_is_held_until_the_panel_is_ready(
+    connected_panel, recorder, short_map_settle_delay
+):
+    """The map is complete and has been quiet for longer than the delay, and
+    the panel still waits for its model and topology."""
+    await handle_raw_panel_lines(connected_panel, *RAW_PANEL_MAP_LINES)
+    await asyncio.sleep(0.1)
+    assert (connected_panel.ready, recorder.changes) == (False, [])
+    await handle_raw_panel_lines(
+        connected_panel, RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE
+    )
+    await wait_until_panel_hwcids_availability_reported(connected_panel)
+    assert (connected_panel.ready, recorder.changes) == (
+        True,
+        [map_change(1, 2)],
+    )
+
+
+@pytest.mark.parametrize(
+    "session_start_lines",
+    [
+        param([], id="waiting-for-ready"),
+        param(
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_EMPTY_TOPOLOGY_LINE],
+            id="waiting-for-the-quiet-gap",
+        ),
+    ],
+)
+async def test_disconnecting_cancels_the_pending_report(
+    connected_panel, recorder, short_map_settle_delay, session_start_lines
+):
+    await handle_raw_panel_lines(connected_panel, *session_start_lines, "map=1:1")
+    task = connected_panel._availability_report_task
+    await connected_panel.disconnect()
+    async with asyncio.timeout(1):
+        await asyncio.gather(task, return_exceptions=True)
+    assert (
+        task.cancelled(),
+        connected_panel._availability_report_hwcids,
+        recorder.changes,
+    ) == (
+        True,
+        set(),
+        [],
+    )
+
+
+async def test_a_handler_may_disconnect_the_panel_from_the_report(
+    ready_panel, short_map_settle_delay
+):
+    """A failed send disconnects from inside the handler, which must not cancel
+    the report task and leave the disconnect half done."""
+    ready_panel.add_change_handler(DisconnectingHandler(ready_panel))
+    await handle_raw_panel_lines(ready_panel, "map=1:1")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert (ready_panel.connected, ready_panel.info["model"]) == (False, None)
+
+
+async def test_a_failing_handler_is_logged_and_the_next_report_is_made(
+    ready_panel, recorder, short_map_settle_delay, caplog
+):
+    failing = AsyncMock()
+    failing.on_change.side_effect = RuntimeError("boom")
+    ready_panel.add_change_handler(failing, feeds={"panel_map"})
+    await handle_raw_panel_lines(ready_panel, "map=1:1")
+    with caplog.at_level(logging.ERROR, logger="raw_panel"):
+        await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines(ready_panel, "map=2:2")
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert [r.exc_info[0] for r in caplog.records if r.exc_info] == [RuntimeError] * 2
+    assert recorder.changes == [map_change(1), map_change(2)]
 
 
 async def test_process_buffers_sends_the_latest_change(panel, recorder):

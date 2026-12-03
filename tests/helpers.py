@@ -1,6 +1,9 @@
 """Helpers shared by the test modules."""
 
+import asyncio
 import json
+
+import raw_panel
 
 MUTE_PATH = "mix/chan/0/matrix/mute"
 SEND_PATH = "mix/chan/0/matrix/aux/0/send"
@@ -30,8 +33,28 @@ RAW_PANEL_TOPOLOGY_LINE = (
     '_panelTopology_HWC={"HWc":[{"id":1,"type":15},{"id":2,"type":15}]}'
 )
 RAW_PANEL_MAP_LINES = ["map=1:1", "map=2:2"]
+# A panel without components finishes its session start with these two lines.
+RAW_PANEL_EMPTY_TOPOLOGY_LINE = '_panelTopology_HWC={"HWc":[]}'
 RAW_PANEL_SESSION_START_LINES = [
     RAW_PANEL_MODEL_LINE,
     RAW_PANEL_TOPOLOGY_LINE,
     *RAW_PANEL_MAP_LINES,
 ]
+
+
+async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None:
+    """Handle the lines as if the Raw Panel had sent them to the bridge."""
+    for line in lines:
+        await panel.handle_request(line)
+
+
+async def wait_until_panel_hwcids_availability_reported(
+    panel: raw_panel.RawPanel,
+) -> None:
+    """Wait until the task that reports the panel hwcids that became available
+    has finished, if one is running."""
+    task = panel._availability_report_task
+    if task is not None:
+        async with asyncio.timeout(1):
+            await task
+    assert panel._availability_report_task is None
