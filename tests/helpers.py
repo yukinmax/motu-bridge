@@ -33,6 +33,8 @@ RAW_PANEL_TOPOLOGY_LINE = (
     '_panelTopology_HWC={"HWc":[{"id":1,"type":15},{"id":2,"type":15}]}'
 )
 RAW_PANEL_MAP_LINES = ["map=1:1", "map=2:2"]
+# The map lines of a panel that goes to sleep: its controls are unavailable.
+RAW_PANEL_SLEEPING_MAP_LINES = ["map=1:0", "map=2:0"]
 # A panel without components finishes its session start with these two lines.
 RAW_PANEL_EMPTY_TOPOLOGY_LINE = '_panelTopology_HWC={"HWc":[]}'
 RAW_PANEL_SESSION_START_LINES = [
@@ -46,6 +48,16 @@ async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None
     """Handle the lines as if the Raw Panel had sent them to the bridge."""
     for line in lines:
         await panel.handle_request(line)
+
+
+async def handle_raw_panel_lines_one_per_turn(
+    panel: raw_panel.RawPanel, *lines: str
+) -> None:
+    """Handle the lines like handle_raw_panel_lines, each in its own turn of the
+    event loop, as they arrive from a real connection."""
+    for line in lines:
+        await panel.handle_request(line)
+        await asyncio.sleep(0)
 
 
 async def wait_until_panel_hwcids_availability_reported(

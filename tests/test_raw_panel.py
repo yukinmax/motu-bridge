@@ -10,13 +10,16 @@ from pytest import param
 
 import raw_panel
 from fakes import RecordingHandler, RecordingPanel
+from feeds import FEED_PANEL_MAP
 from helpers import (
     RAW_PANEL_EMPTY_TOPOLOGY_LINE,
     RAW_PANEL_MAP_LINES,
     RAW_PANEL_MODEL_LINE,
     RAW_PANEL_SESSION_START_LINES,
+    RAW_PANEL_SLEEPING_MAP_LINES,
     RAW_PANEL_TOPOLOGY_LINE,
     handle_raw_panel_lines,
+    handle_raw_panel_lines_one_per_turn,
     raw_panel_sent_line,
     wait_until_panel_hwcids_availability_reported,
 )
@@ -286,7 +289,11 @@ class DisconnectingHandler:
             id="extra-map-entry",
         ),
         param(
-            [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE, "map=1:0", "map=2:0"],
+            [
+                RAW_PANEL_MODEL_LINE,
+                RAW_PANEL_TOPOLOGY_LINE,
+                *RAW_PANEL_SLEEPING_MAP_LINES,
+            ],
             True,
             id="all-controls-unavailable",
         ),
@@ -331,7 +338,9 @@ async def test_ready_is_logged_once(connected_panel, caplog):
 async def test_sleep_does_not_change_ready(connected_panel):
     """A sleeping panel reports its map entries as 0, and keeps its session."""
     await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
-    await handle_raw_panel_lines(connected_panel, "_isSleeping=1", "map=1:0", "map=2:0")
+    await handle_raw_panel_lines(
+        connected_panel, "_isSleeping=1", *RAW_PANEL_SLEEPING_MAP_LINES
+    )
     assert connected_panel.ready
     await handle_raw_panel_lines(connected_panel, "_isSleeping=0", *RAW_PANEL_MAP_LINES)
     assert connected_panel.ready
@@ -415,39 +424,39 @@ def test_available_hwcid_of_a_map_value(map_value, hwcid):
 
 def map_change(*hwcids: int) -> tuple[dict, str, None]:
     """The change that reports hwcids, as RecordingHandler records it."""
-    return {"hwcids": frozenset(hwcids)}, "panel_map", None
+    return {"hwcids": frozenset(hwcids)}, FEED_PANEL_MAP, None
 
 
 async def test_a_connection_reports_its_whole_map_once(
-    connected_panel, recorder, short_map_settle_delay
+    connected_panel, recorder, short_availability_report_settle_delay
 ):
     """The lines arrive one at a time, in more than one turn of the event loop."""
-    for line in RAW_PANEL_SESSION_START_LINES:
-        await connected_panel.handle_request(line)
-        await asyncio.sleep(0)
+    await handle_raw_panel_lines_one_per_turn(
+        connected_panel, *RAW_PANEL_SESSION_START_LINES
+    )
     await wait_until_panel_hwcids_availability_reported(connected_panel)
     assert recorder.changes == [map_change(1, 2)]
 
 
 async def test_a_wake_up_reports_its_whole_map_once(
-    ready_panel, recorder, short_map_settle_delay
+    ready_panel, recorder, short_availability_report_settle_delay
 ):
-    await handle_raw_panel_lines(ready_panel, "map=1:1", "map=2:2")
+    await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
     recorder.changes.clear()
-    await handle_raw_panel_lines(ready_panel, "_isSleeping=1", "map=1:0", "map=2:0")
+    await handle_raw_panel_lines(
+        ready_panel, "_isSleeping=1", *RAW_PANEL_SLEEPING_MAP_LINES
+    )
     await wait_until_panel_hwcids_availability_reported(ready_panel)
     assert recorder.changes == []
     await handle_raw_panel_lines(ready_panel, "_isSleeping=0")
-    for line in ["map=1:1", "map=2:2"]:
-        await handle_raw_panel_lines(ready_panel, line)
-        await asyncio.sleep(0)
+    await handle_raw_panel_lines_one_per_turn(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
     assert recorder.changes == [map_change(1, 2)]
 
 
 async def test_a_late_control_is_reported_on_its_own(
-    ready_panel, recorder, short_map_settle_delay
+    ready_panel, recorder, short_availability_report_settle_delay
 ):
     await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
@@ -472,7 +481,12 @@ async def test_a_late_control_is_reported_on_its_own(
     ],
 )
 async def test_which_map_lines_report_a_control(
-    ready_panel, recorder, short_map_settle_delay, before, line, reported_hwcids
+    ready_panel,
+    recorder,
+    short_availability_report_settle_delay,
+    before,
+    line,
+    reported_hwcids,
 ):
     await handle_raw_panel_lines(ready_panel, *before)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
@@ -485,7 +499,7 @@ async def test_which_map_lines_report_a_control(
 
 
 async def test_a_control_is_held_until_the_panel_is_ready(
-    connected_panel, recorder, short_map_settle_delay
+    connected_panel, recorder, short_availability_report_settle_delay
 ):
     """The map is complete and has been quiet for longer than the delay, and
     the panel still waits for its model and topology."""
@@ -513,7 +527,10 @@ async def test_a_control_is_held_until_the_panel_is_ready(
     ],
 )
 async def test_disconnecting_cancels_the_pending_report(
-    connected_panel, recorder, short_map_settle_delay, session_start_lines
+    connected_panel,
+    recorder,
+    short_availability_report_settle_delay,
+    session_start_lines,
 ):
     await handle_raw_panel_lines(connected_panel, *session_start_lines, "map=1:1")
     task = connected_panel._availability_report_task
@@ -532,7 +549,7 @@ async def test_disconnecting_cancels_the_pending_report(
 
 
 async def test_a_handler_may_disconnect_the_panel_from_the_report(
-    ready_panel, short_map_settle_delay
+    ready_panel, short_availability_report_settle_delay
 ):
     """A failed send disconnects from inside the handler, which must not cancel
     the report task and leave the disconnect half done."""
@@ -543,11 +560,11 @@ async def test_a_handler_may_disconnect_the_panel_from_the_report(
 
 
 async def test_a_failing_handler_is_logged_and_the_next_report_is_made(
-    ready_panel, recorder, short_map_settle_delay, caplog
+    ready_panel, recorder, short_availability_report_settle_delay, caplog
 ):
     failing = AsyncMock()
     failing.on_change.side_effect = RuntimeError("boom")
-    ready_panel.add_change_handler(failing, feeds={"panel_map"})
+    ready_panel.add_change_handler(failing, feeds={FEED_PANEL_MAP})
     await handle_raw_panel_lines(ready_panel, "map=1:1")
     with caplog.at_level(logging.ERROR, logger="raw_panel"):
         await wait_until_panel_hwcids_availability_reported(ready_panel)

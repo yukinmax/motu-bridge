@@ -1,6 +1,5 @@
 """Panel tapers, binding maps and the panel ↔ MOTU controllers."""
 
-import asyncio
 import json
 import logging
 import math
@@ -17,6 +16,7 @@ from helpers import (
     RAW_PANEL_MODEL_LINE,
     SEND_PATH,
     handle_raw_panel_lines,
+    handle_raw_panel_lines_one_per_turn,
     wait_until_panel_hwcids_availability_reported,
 )
 from mixer import MixerService
@@ -28,12 +28,18 @@ OVERRIDE_PATH = binding.OVERRIDE_PATH
 FADER_HWC = 13
 DISPLAY_HWC = 29
 METER_HWC = 37
+OTHER_METER_HWC = 38
 TOGGLED_LEVEL_HWC = "63.4"
 LOUD_TOGGLED_LEVEL_HWC = "63.5"
 MUTE_BUTTON_HWC = 1
 SOLO_BUTTON_HWC = 2
 OVERRIDE_BUTTON_HWC = 80
 OTHER_OVERRIDE_BUTTON_HWC = 81
+ALL_CONTROLS = [FADER_HWC, DISPLAY_HWC, MUTE_BUTTON_HWC, OVERRIDE_BUTTON_HWC]
+
+# A control whose datastore path the store lacks, and its hwcid.
+MISSING_PATH = "mix/chan/9/matrix/mute"
+MISSING_PATH_HWC = 99
 
 # Fader positions and gains worked out from the tapers' breakpoints:
 # FADER_TAPER is linear in dB from 125 (-30 dB) to 1000 (+12 dB),
@@ -471,10 +477,9 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
     ]
 
 
-ALL_CONTROLS = [FADER_HWC, DISPLAY_HWC, MUTE_BUTTON_HWC, OVERRIDE_BUTTON_HWC]
-MISSING_PATH = "mix/chan/9/matrix/mute"
-MISSING_PATH_HWC = 99
-OTHER_METER_HWC = 38
+def _mono_meter_display(hwcid: int) -> dict:
+    """The feedback target of a mono meter display on channel 0."""
+    return {"hwcid": hwcid, "channels": [0], "audio_meter": {"mono": True}}
 
 
 @pytest.mark.parametrize(
@@ -529,16 +534,8 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
                 "button": {"hwcid": MISSING_PATH_HWC, "mode": {"state": (4, 0)}}
             },
             METER_PATH: {
-                "display1": {
-                    "hwcid": METER_HWC,
-                    "channels": [0],
-                    "audio_meter": {"mono": True},
-                },
-                "display2": {
-                    "hwcid": OTHER_METER_HWC,
-                    "channels": [0],
-                    "audio_meter": {"mono": True},
-                },
+                "display1": _mono_meter_display(METER_HWC),
+                "display2": _mono_meter_display(OTHER_METER_HWC),
             },
         },
         panel=panel,
@@ -582,13 +579,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     controller = _panel_controller(
         {
             **FEEDBACK,
-            METER_PATH: {
-                "display1": {
-                    "hwcid": METER_HWC,
-                    "channels": [0],
-                    "audio_meter": {"mono": True},
-                }
-            },
+            METER_PATH: {"display1": _mono_meter_display(METER_HWC)},
         },
         panel=panel,
         datastore=store,
@@ -618,7 +609,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
 
 
 async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
-    store, connected_panel, http, short_map_settle_delay
+    store, connected_panel, http, short_availability_report_settle_delay
 ):
     """The controller is subscribed to the panel map as api.py does it. The map
     lines of a new connection and of a wake-up each end in one write."""
@@ -632,9 +623,7 @@ async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
         f"_panelTopology_HWC={json.dumps(topology)}",
         *[f"map={hwcid}:{hwcid}" for hwcid in ALL_CONTROLS],
     ]
-    for line in session_start:
-        await handle_raw_panel_lines(connected_panel, line)
-        await asyncio.sleep(0)
+    await handle_raw_panel_lines_one_per_turn(connected_panel, *session_start)
     await wait_until_panel_hwcids_availability_reported(connected_panel)
     assert len(connected_panel.sent) == 1
     first_write = _feedback(connected_panel.sent)
@@ -643,9 +632,7 @@ async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
     sleeping = [f"map={hwcid}:0" for hwcid in ALL_CONTROLS]
     await handle_raw_panel_lines(connected_panel, "_isSleeping=1", *sleeping)
     await handle_raw_panel_lines(connected_panel, "_isSleeping=0")
-    for line in session_start[2:]:
-        await handle_raw_panel_lines(connected_panel, line)
-        await asyncio.sleep(0)
+    await handle_raw_panel_lines_one_per_turn(connected_panel, *session_start[2:])
     await wait_until_panel_hwcids_availability_reported(connected_panel)
     assert len(connected_panel.sent) == 2
     assert _feedback(connected_panel.sent[1:]) == first_write
