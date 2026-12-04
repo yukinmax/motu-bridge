@@ -99,7 +99,7 @@ panel_dimmed_gain = 20
 # --- Server lifecycle --------------------------------------------------------
 
 # Seconds the server waits for application startup to finish (0 = no timeout)
-startup_timeout = 500
+startup_timeout = 60
 
 # Upper bound, in seconds, on stopping the background loops at shutdown (> 0)
 shutdown_timeout = 5
