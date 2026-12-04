@@ -68,7 +68,6 @@ class RawPanel:
         panel_brightness_leds: int,
         panel_brightness_oleds: int,
         panel_dimmed_gain: int,
-        connect_retry_interval: float,
         connect_timeout: float | None,
         send_timeout: float | None,
         wakeup_min_interval: float,
@@ -82,7 +81,6 @@ class RawPanel:
         self._reader = None
         self._writer = None
         self._sys_stat = None
-        self.connect_retry_interval = connect_retry_interval
         self.connect_timeout = connect_timeout
         self.send_timeout = send_timeout
         self.delay = delay
@@ -363,12 +361,9 @@ class RawPanel:
     ) -> None:
         self._change_handlers.add(handler, feeds=feeds)
 
-    async def connect(
-        self,
-        *,
-        retries: int | None,
-    ) -> None:
-        """Connect to the panel. retries=None retries forever."""
+    async def connect(self) -> None:
+        """Make one connection attempt and initialize the panel. Raises OSError
+        (including ConnectionError and TimeoutError) when the attempt fails."""
         if self._stopped:
             logger.info("Shutdown is in progress, connect aborted")
             return
@@ -380,47 +375,18 @@ class RawPanel:
             return
         self._connection_in_progress = True
         logger.info("Connecting to %s:%s...", self.host, self.port)
-        attempt = 0
         try:
-            while not self.connected and not self._stopped:
-                attempt += 1
-                try:
-                    self._reader, self._writer = await asyncio.wait_for(
-                        asyncio.open_connection(
-                            self.host,
-                            self.port,
-                        ),
-                        timeout=self.connect_timeout,
-                    )
-                except OSError as e:  # includes ConnectionError and TimeoutError
-                    logger.warning(
-                        "Connection to %s:%s failed (%s)",
-                        self.host,
-                        self.port,
-                        type(e).__name__,
-                    )
-                    logger.debug("%r", e)
-                    if retries is not None and attempt > retries:
-                        logger.error(
-                            "Maximum retries reached for %s:%s",
-                            self.host,
-                            self.port,
-                        )
-                        break
-                    await asyncio.sleep(self.connect_retry_interval)
-                else:
-                    self._configure_socket(self._writer)
-                    self.connected = True
-                    self._disconnected_event.clear()
-                    logger.info(
-                        "Connected to %s:%s after %s attempts.",
-                        self.host,
-                        self.port,
-                        attempt,
-                    )
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port),
+                timeout=self.connect_timeout,
+            )
+            self._configure_socket(self._writer)
+            self.connected = True
+            self._disconnected_event.clear()
+            logger.info("Connected to %s:%s", self.host, self.port)
         finally:
             self._connection_in_progress = False
-        if self.connected and not self._stopped:
+        if not self._stopped:
             await self.initialize()
 
     async def initialize(self) -> None:
@@ -611,14 +577,9 @@ class RawPanel:
         return [{"States": states}]
 
     async def send(self, message: dict | list) -> None:
-        if self._stopped:
-            return
-        if not self.connected:
-            await self.connect(retries=None)  # Infinite reconnect
-        while not self._stopped and (  # noqa: ASYNC110
-            self._connection_in_progress or self._disconnect_in_progress
-        ):
-            await asyncio.sleep(_STATE_POLL_INTERVAL)
+        """Write a message to the panel. While the panel is not connected the
+        message is dropped: the feedback is re-sent for the controls that appear
+        in the map once it is connected again."""
         if self._stopped or not self.connected or self._writer is None:
             return
 
@@ -643,14 +604,9 @@ class RawPanel:
             await self.handle_lost_connection()
 
     async def receive(self) -> str | None:
-        if self._stopped:
-            return None
-        if not self.connected:
-            await self.connect(retries=None)  # Infinite reconnect
-        while not self._stopped and (  # noqa: ASYNC110
-            self._connection_in_progress or self._disconnect_in_progress
-        ):
-            await asyncio.sleep(_STATE_POLL_INTERVAL)
+        """Read one line from the panel. None means there is nothing to handle:
+        the panel is not connected, the connection was lost, or the line could
+        not be decoded."""
         if self._stopped or not self.connected or self._reader is None:
             return None
         try:

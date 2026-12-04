@@ -60,11 +60,23 @@ def test_example_config_loads(monkeypatch):
         param("motu_refresh_timeout", -1, id="negative-timeout"),
         param("motu_refresh_retries", -2, id="retries-below-minus-one"),
         param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
+        param(
+            "panel_connect_retry_max_interval",
+            9,
+            id="panel-connect-retry-max-interval-below-the-interval",
+        ),
     ],
 )
 def test_invalid_values_are_rejected(key, value):
     with pytest.raises(ValidationError, match=key):
         Settings(**{key: value})
+
+
+def test_panel_connect_retry_max_interval_may_equal_the_interval():
+    settings = Settings(
+        panel_connect_retry_min_interval=30, panel_connect_retry_max_interval=30
+    )
+    assert settings.panel_connect_retry_max_interval == 30
 
 
 def test_zero_timeout_and_minus_one_retries_mean_none():
@@ -88,9 +100,20 @@ def test_environment_overrides_the_config_file(monkeypatch, tmp_path):
     assert (settings.api_port, settings.motu_port) == (7000, 81)
 
 
-def test_unknown_key_in_the_config_file_is_rejected(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "key",
+    [
+        param("no_such_setting", id="unknown"),
+        param("panel_connect_retries", id="retired-panel-connect-retries"),
+        param(
+            "panel_connect_retry_interval",
+            id="renamed-panel-connect-retry-interval",
+        ),
+    ],
+)
+def test_unknown_key_in_the_config_file_is_rejected(monkeypatch, tmp_path, key):
     config = tmp_path / "config.toml"
-    config.write_text("no_such_setting = 1\n")
+    config.write_text(f"{key} = 1\n")
     use_config(monkeypatch, config)
-    with pytest.raises(ValidationError, match="no_such_setting"):
+    with pytest.raises(ValidationError, match=key):
         Settings()

@@ -695,7 +695,7 @@ async def test_wakeup_is_throttled(panel):
 async def test_connect_initializes_and_receives(panel_server, panel_client):
     """connect() sends the init commands; receive() returns what the panel
     sends, then None once it hangs up."""
-    await panel_client.connect(retries=0)
+    await panel_client.connect()
     assert panel_client.connected
     await panel_server.wait_for_lines(INIT_COMMANDS)
     panel_server.send("_model=SK_WAVEBOARD")
@@ -709,20 +709,28 @@ async def test_connect_initializes_and_receives(panel_server, panel_client):
     assert len(panel_server.received) == INIT_COMMANDS
 
 
-async def test_receive_reconnects_after_the_panel_hangs_up(panel_server, panel_client):
-    await panel_client.connect(retries=0)
-    await panel_server.wait_for_lines(INIT_COMMANDS)
-    panel_server.hang_up()
-    assert await panel_client.receive() is None
+@pytest.mark.parametrize(
+    "use",
+    [
+        param(lambda panel: panel.receive(), id="receive"),
+        param(lambda panel: panel.send(panel.cmd_wakeup()), id="send"),
+    ],
+)
+@pytest.mark.parametrize("connections", [0, 1], ids=["never-connected", "lost"])
+async def test_send_and_receive_do_not_connect(
+    panel_server, panel_client, use, connections
+):
+    """While the panel is not connected, receive() returns None and send()
+    drops the message. Connecting is left to the supervisor."""
+    if connections:
+        await panel_client.connect()
+        await panel_server.wait_for_lines(INIT_COMMANDS)
+        panel_server.hang_up()
+        assert await panel_client.receive() is None
+    assert await use(panel_client) is None
     assert not panel_client.connected
-    # The next read connects again and repeats the init commands.
-    panel_server.script[raw_panel_sent_line(panel_client.cmd_get_panel_info())] = [
-        "_model=SK_WAVEBOARD"
-    ]
-    assert await panel_client.receive() == "_model=SK_WAVEBOARD"
-    assert panel_client.connected
-    assert panel_server.clients == 2
-    await panel_server.wait_for_lines(2 * INIT_COMMANDS)
+    assert panel_server.clients == connections
+    assert len(panel_server.received) == connections * INIT_COMMANDS
 
 
 async def test_wait_disconnected_returns_at_once_without_a_connection(panel):
@@ -740,7 +748,7 @@ async def test_wait_disconnected_waits_until_the_lost_connection_is_purged(
         await panel_client.wait_disconnected()
         return panel_client.info["model"]
 
-    await panel_client.connect(retries=0)
+    await panel_client.connect()
     await handle_raw_panel_lines(panel_client, RAW_PANEL_MODEL_LINE)
     waiting = asyncio.create_task(model_once_disconnected())
     await asyncio.sleep(0)
@@ -754,21 +762,40 @@ async def test_wait_disconnected_waits_until_the_lost_connection_is_purged(
 async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
     request = raw_panel_sent_line(panel_client.cmd_get_panel_info())
     panel_server.script[request] = ["_model=SK_WAVEBOARD", "_serial=0123"]
-    await panel_client.connect(retries=0)
+    await panel_client.connect()
     for _ in range(2):
         await panel_client.handle_request(await panel_client.receive())
     assert panel_client.info["model"] == "SK_WAVEBOARD"
     assert panel_client.info["serial"] == "0123"
 
 
-async def test_connect_gives_up_after_retries(panel_settings):
+async def test_connect_raises_when_the_panel_is_unreachable(panel_settings, caplog):
+    """One attempt, whose error is left to the caller to log."""
     # A port that was free a moment ago, with nothing listening on it.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     panel = raw_panel.RawPanel(**{**panel_settings, "host": "127.0.0.1", "port": port})
-    await panel.connect(retries=0)
+    with pytest.raises(OSError):
+        await panel.connect()
     assert not panel.connected
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+async def test_handle_requests_keeps_running_after_the_connection_is_lost(
+    panel_server, panel_client
+):
+    """The supervisor ends the loop by cancellation, not the lost connection."""
+    await panel_client.connect()
+    task = asyncio.create_task(panel_client.handle_requests())
+    panel_server.hang_up()
+    async with asyncio.timeout(1):
+        await panel_client.wait_disconnected()
+    await asyncio.sleep(0.01)
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 @pytest.mark.parametrize(
@@ -785,7 +812,7 @@ async def test_connect_gives_up_after_retries(panel_settings):
 async def test_loops_do_not_swallow_cancellation(panel_client, caplog, loop, last_log):
     """A cancelled loop ends cancelled, so whoever cancelled it can tell, and it
     still logs that it ended."""
-    await panel_client.connect(retries=0)
+    await panel_client.connect()
     task = asyncio.create_task(getattr(panel_client, loop)())
     await asyncio.sleep(0.01)
     assert not task.done()

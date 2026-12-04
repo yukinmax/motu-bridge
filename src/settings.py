@@ -11,7 +11,13 @@ means retry forever. Both are exposed as None on the settings object.
 import os
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -51,8 +57,8 @@ class Settings(BaseSettings):
     meters_idle_interval: Interval = 0.2
 
     # Panel connection
-    panel_connect_retries: Retries = 20
-    panel_connect_retry_interval: Interval = 10
+    panel_connect_retry_min_interval: Interval = 10
+    panel_connect_retry_max_interval: Interval = 60
     panel_connect_timeout: Timeout = 10
     panel_send_timeout: Timeout = 1
     panel_wakeup_min_interval: Interval = 10
@@ -75,6 +81,19 @@ class Settings(BaseSettings):
     @classmethod
     def _upper(cls, value):
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("panel_connect_retry_max_interval")
+    @classmethod
+    def _check_panel_connect_retry_max_interval(
+        cls, value: float, info: ValidationInfo
+    ) -> float:
+        # Missing when panel_connect_retry_min_interval itself is invalid.
+        interval = info.data.get("panel_connect_retry_min_interval")
+        if interval is not None and value < interval:
+            raise ValueError(
+                f"must be at least panel_connect_retry_min_interval ({interval})"
+            )
+        return value
 
     @classmethod
     def settings_customise_sources(

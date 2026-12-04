@@ -18,11 +18,11 @@ It is an asyncio service built on [Quart](https://quart.palletsprojects.com/), s
 - Level meters with peak hold, in pre-fader or post-fader mode (post-fader meters follow the send level and mute state), updated only when a channel's level or peak changes
 - Echo suppression, so a fader position is not sent back to the control that just moved it
 - Panel sleep and wake handling: the panel sleep timeout is configured on connect, activity wakes the panel, and the feedback is re-sent, in one write, for the controls that appear in the panel's map after it connects, reconnects or wakes up; live feedback for a control is held until that write, so the feedback appears together on connect and on wake
-- Panel connection resilience: TCP keepalive, `TCP_NODELAY`, automatic reconnect and lost-connection handling
+- Panel connection resilience: TCP keepalive, `TCP_NODELAY`, lost-connection handling, and automatic reconnect with exponential backoff that never gives up
 - Panel feedback is batched into as few writes as possible
 - REST API for reading and changing every MOTU mixer control, validated against the control specifications published by the interface
 - Prometheus HTTP metrics at `/metrics`
-- Graceful startup and shutdown: the MOTU session is seeded before the panel connects, and all loops and connections are closed on shutdown
+- Graceful startup and shutdown: the MOTU session is seeded before the panel connects, the panel connects in the background so an unreachable panel does not hold up the API or MOTU polling, and all loops and connections are closed on shutdown
 - Multi-stage Docker build with a small Alpine runtime image that runs as a non-root user
 
 ## Architecture
@@ -40,9 +40,10 @@ flowchart LR
     Prom["Prometheus"] -->|"GET /metrics"| API
 ```
 
-The application is wired together in `src/api.py`. At startup it opens the shared HTTP session, loads an initial snapshot of the MOTU datastore and meters, connects to the panel, and starts one background task that runs the loops for panel I/O, buffered hardware-change processing, and datastore and meter polling. On shutdown that task stops the loops as soon as the server begins to shut down.
+The application is wired together in `src/api.py`. At startup it opens the shared HTTP session, loads an initial snapshot of the MOTU datastore and meters, and starts one background task that runs the panel supervisor and the datastore and meter polling. The panel supervisor connects to the panel in the background and runs the loops for panel I/O and buffered hardware-change processing while the panel is connected. On shutdown that task stops the loops as soon as the server begins to shut down.
 
-- `RawPanel` owns the TCP connection to the panel. It parses panel messages, debounces hardware changes, handles reconnects and sleep/wake, and builds the panel's JSON messages.
+- `RawPanel` owns the TCP connection to the panel. It parses panel messages, debounces hardware changes, handles sleep/wake, and builds the panel's JSON messages.
+- `PanelSupervisor` keeps the panel connected. It retries a failed connection attempt after a wait that doubles up to a maximum, runs the panel loops while the panel is connected, and connects again after the connection is lost.
 - `DataStore` and `Meters` long-poll the MOTU's `datastore` and `meters` HTTP endpoints using ETags, and keep a local copy of the state. `DataStore` also writes values back to the device.
 - `MixerService` reads and writes MOTU mixer controls. It validates values against the control specifications and converts levels between scales. The REST API and the panel share one instance.
 - `MotuController` translates panel events into mixer writes and toggles through `MixerService`, so panel input gets the same validation, limits and rounding as the REST API.
@@ -139,13 +140,13 @@ Conventions used by the settings:
 
 | Environment variable | TOML key | Default | Description |
 | --- | --- | --- | --- |
-| `MOTU_BRIDGE_PANEL_CONNECT_RETRIES` | `panel_connect_retries` | `20` | Retries of the first panel connection at startup before startup continues. `-1` retries forever, so startup waits until the panel is reachable. `0` does not retry. |
-| `MOTU_BRIDGE_PANEL_CONNECT_RETRY_INTERVAL` | `panel_connect_retry_interval` | `10` | Seconds between connection attempts |
+| `MOTU_BRIDGE_PANEL_CONNECT_RETRY_MIN_INTERVAL` | `panel_connect_retry_min_interval` | `10` | Seconds to wait after the first failed connection attempt. Each further failure doubles the wait, up to `panel_connect_retry_max_interval`. |
+| `MOTU_BRIDGE_PANEL_CONNECT_RETRY_MAX_INTERVAL` | `panel_connect_retry_max_interval` | `60` | Longest wait in seconds between connection attempts. Must be at least `panel_connect_retry_min_interval`. |
 | `MOTU_BRIDGE_PANEL_CONNECT_TIMEOUT` | `panel_connect_timeout` | `10` | Seconds to wait for each connection attempt. `0` waits indefinitely. |
 | `MOTU_BRIDGE_PANEL_SEND_TIMEOUT` | `panel_send_timeout` | `1` | Seconds to wait for a message to be written to the panel. `0` waits indefinitely. |
 | `MOTU_BRIDGE_PANEL_WAKEUP_MIN_INTERVAL` | `panel_wakeup_min_interval` | `10` | Minimum seconds between wake-up commands sent to the panel |
 
-After the first connection attempt, the application keeps reconnecting to the panel in the background whenever the connection is down, with no retry limit.
+The application connects to the panel in the background and reconnects whenever the connection is down, with no retry limit, so a panel that is switched on later is picked up without a restart. Startup does not wait for the panel. The wait between attempts starts over once the panel has become ready on a connection, and a connection lost after that is retried at once.
 
 ### Panel behavior
 

@@ -165,16 +165,16 @@ class FakeSupervisedPanel:
     one per connect(). Once the script is used up, connect() waits until it is
     cancelled.
 
-    Records the retries argument of each connect() in connect_retries, the
-    purge argument of each disconnect() in disconnect_purge_flags, and the
-    loops that were cancelled.
+    Counts the connect() calls in connect_calls, and records the purge
+    argument of each disconnect() in disconnect_purge_flags and the loops that
+    were cancelled.
     """
 
     def __init__(self, *script: PanelAttempt) -> None:
         self.host = "panel.invalid"
         self.port = 9923
         self.connected = False
-        self.connect_retries: list[int | None] = []
+        self.connect_calls = 0
         self.disconnect_purge_flags: list[bool] = []
         self.cancelled_loops: set[str] = set()
         self._script = list(script)
@@ -184,8 +184,8 @@ class FakeSupervisedPanel:
         self._disconnected.set()
         self._script_used_up = asyncio.Event()
 
-    async def connect(self, *, retries: int | None) -> None:
-        self.connect_retries.append(retries)
+    async def connect(self) -> None:
+        self.connect_calls += 1
         if not self._script:
             self._script_used_up.set()
             await asyncio.Event().wait()

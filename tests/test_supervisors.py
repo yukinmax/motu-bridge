@@ -14,11 +14,11 @@ from helpers import (
     raw_panel_sent_line,
 )
 
-REFUSED = PanelAttempt(connects=False)
+REFUSED = PanelAttempt(connects=False, connect_error=ConnectionRefusedError("no"))
 LOST_BEFORE_READY = PanelAttempt(lost=True)
 LOST_WHEN_READY = PanelAttempt(ready=True, lost=True)
 STAYS_CONNECTED = PanelAttempt(ready=True)
-CONNECT_RAISES = PanelAttempt(connect_error=RuntimeError("boom"))
+CONNECT_RAISES_UNEXPECTEDLY = PanelAttempt(connect_error=RuntimeError("boom"))
 REQUESTS_LOOP_RAISES = PanelAttempt(
     ending_loop="handle_requests",
     loop_error=RuntimeError("boom"),
@@ -86,9 +86,9 @@ def supervisor_failure_logs(
             id="connections-lost-before-ready-keep-backing-off",
         ),
         param(
-            [CONNECT_RAISES, REFUSED],
+            [CONNECT_RAISES_UNEXPECTEDLY, REFUSED],
             [SUPERVISOR_MIN_RETRY_INTERVAL, 2 * SUPERVISOR_MIN_RETRY_INTERVAL],
-            id="a-connect-that-raises-backs-off",
+            id="an-unexpected-connect-error-backs-off",
         ),
     ],
 )
@@ -98,26 +98,40 @@ async def test_retry_delays(supervise, caplog, script, delays):
     supervise(panel)
     await panel.wait_until_script_used_up()
     assert retry_delays(caplog) == delays
-    # One connect(retries=0) per scripted attempt, and one more that waits
-    # because the script is used up. The supervisor does the retrying.
-    assert panel.connect_retries == [0] * (len(script) + 1)
+    # One connect() per scripted attempt, and one more that waits because the
+    # script is used up.
+    assert panel.connect_calls == len(script) + 1
 
 
 @pytest.mark.parametrize(
-    ("attempt", "logged", "cancelled_loops"),
+    ("attempt", "logged", "cancelled_loops", "disconnect_purge_flags"),
     [
         param(
-            CONNECT_RAISES,
+            REFUSED,
             [
                 (
                     logging.WARNING,
-                    "Connecting to panel.invalid:9923 failed (RuntimeError)",
+                    "Connecting to panel.invalid:9923 failed (ConnectionRefusedError)",
                     None,
                 ),
-                (logging.DEBUG, "RuntimeError('boom')", None),
+                (logging.DEBUG, "ConnectionRefusedError('no')", None),
             ],
             set(),
-            id="connect-raises",
+            [],
+            id="connect-refused",
+        ),
+        param(
+            CONNECT_RAISES_UNEXPECTEDLY,
+            [
+                (
+                    logging.ERROR,
+                    "Connecting to panel.invalid:9923 failed unexpectedly",
+                    RuntimeError,
+                ),
+            ],
+            set(),
+            [True],
+            id="connect-raises-unexpectedly",
         ),
         param(
             REQUESTS_LOOP_RAISES,
@@ -129,6 +143,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"process_buffers"},
+            [True],
             id="requests-loop-raises",
         ),
         param(
@@ -141,23 +156,26 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"handle_requests"},
+            [True],
             id="buffers-loop-returns",
         ),
     ],
 )
 async def test_a_failure_is_logged_and_the_panel_reconnected(
-    supervise, caplog, attempt, logged, cancelled_loops
+    supervise, caplog, attempt, logged, cancelled_loops, disconnect_purge_flags
 ):
+    """A refused connection is expected, so it is logged without a traceback.
+    Any other failure is a bug, logged with its traceback."""
     caplog.set_level(logging.DEBUG, logger="supervisors")
     panel = FakeSupervisedPanel(attempt)
     supervise(panel)
     await panel.wait_until_script_used_up()
     assert supervisor_failure_logs(caplog) == logged
     assert panel.cancelled_loops == cancelled_loops
-    # The connection was still open, so the supervisor called
-    # disconnect(purge=True) before it connected again.
-    assert panel.disconnect_purge_flags == [True]
-    assert len(panel.connect_retries) == 2
+    # A connection that is still open is closed with disconnect(purge=True)
+    # before the next attempt.
+    assert panel.disconnect_purge_flags == disconnect_purge_flags
+    assert panel.connect_calls == 2
 
 
 async def test_a_lost_connection_cancels_the_loops(supervise):
@@ -179,6 +197,17 @@ async def test_cancelling_the_supervisor_cancels_the_loops(supervise):
     with pytest.raises(asyncio.CancelledError):
         await supervisor
     assert panel.cancelled_loops == {"handle_requests", "process_buffers"}
+
+
+async def test_cancelling_the_supervisor_cancels_the_connect(supervise):
+    """A cancelled connect() ends the supervisor instead of counting as a
+    failed attempt."""
+    panel = FakeSupervisedPanel()
+    supervisor = supervise(panel)
+    await panel.wait_until_script_used_up()
+    supervisor.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor
 
 
 # ---------------------------------------------------------------------------
