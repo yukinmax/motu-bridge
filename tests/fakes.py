@@ -2,6 +2,7 @@
 in conftest.py."""
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 import motu
@@ -138,3 +139,107 @@ class PanelServer:
             while len(self.received) < count:
                 self._line.clear()
                 await self._line.wait()
+
+
+@dataclass(frozen=True)
+class PanelAttempt:
+    """What one connect() of a FakeSupervisedPanel does.
+
+    The connection is made unless connects is False. If connect_error is set,
+    connect() raises it afterwards. Once the loops run, the panel becomes ready
+    if ready is set, and loses the connection if lost is set. ending_loop names
+    the loop that ends instead of running until it is cancelled: it raises
+    loop_error, or returns when loop_error is None.
+    """
+
+    connects: bool = True
+    connect_error: Exception | None = None
+    ready: bool = False
+    lost: bool = False
+    ending_loop: str | None = None
+    loop_error: Exception | None = None
+
+
+class FakeSupervisedPanel:
+    """A supervisors.SupervisedPanel that plays a script of PanelAttempts,
+    one per connect(). Once the script is used up, connect() waits until it is
+    cancelled.
+
+    Records the retries argument of each connect() in connect_retries, the
+    purge argument of each disconnect() in disconnect_purge_flags, and the
+    loops that were cancelled.
+    """
+
+    def __init__(self, *script: PanelAttempt) -> None:
+        self.host = "panel.invalid"
+        self.port = 9923
+        self.connected = False
+        self.connect_retries: list[int | None] = []
+        self.disconnect_purge_flags: list[bool] = []
+        self.cancelled_loops: set[str] = set()
+        self._script = list(script)
+        self._attempt: PanelAttempt | None = None
+        self._ready = asyncio.Event()
+        self._disconnected = asyncio.Event()
+        self._disconnected.set()
+        self._script_used_up = asyncio.Event()
+
+    async def connect(self, *, retries: int | None) -> None:
+        self.connect_retries.append(retries)
+        if not self._script:
+            self._script_used_up.set()
+            await asyncio.Event().wait()
+        self._attempt = self._script.pop(0)
+        if self._attempt.connects:
+            self.connected = True
+            self._disconnected.clear()
+        if self._attempt.connect_error is not None:
+            raise self._attempt.connect_error
+
+    async def disconnect(self, *, purge: bool = False) -> None:
+        self.disconnect_purge_flags.append(purge)
+        self._lose_connection()
+
+    def _lose_connection(self) -> None:
+        self.connected = False
+        self._ready.clear()
+        self._disconnected.set()
+
+    async def wait_ready(self) -> None:
+        await self._ready.wait()
+
+    async def wait_disconnected(self) -> None:
+        await self._disconnected.wait()
+
+    async def handle_requests(self) -> None:
+        await self._run_loop("handle_requests")
+
+    async def process_buffers(self) -> None:
+        await self._run_loop("process_buffers")
+
+    async def _run_loop(self, name: str) -> None:
+        attempt = self._attempt
+        assert attempt is not None, "the loops run only after connect()"
+        try:
+            if name == "handle_requests":
+                # The session start and the loss arrive in later turns, as
+                # they do from a real connection.
+                await asyncio.sleep(0)
+                if attempt.ready:
+                    self._ready.set()
+                await asyncio.sleep(0)
+                if attempt.lost:
+                    self._lose_connection()
+            if attempt.ending_loop == name:
+                if attempt.loop_error is not None:
+                    raise attempt.loop_error
+                return
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled_loops.add(name)
+            raise
+
+    async def wait_until_script_used_up(self) -> None:
+        """Wait until every attempt in the script has been made."""
+        async with asyncio.timeout(_WAIT_TIMEOUT):
+            await self._script_used_up.wait()

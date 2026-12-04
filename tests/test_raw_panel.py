@@ -725,6 +725,28 @@ async def test_receive_reconnects_after_the_panel_hangs_up(panel_server, panel_c
     await panel_server.wait_for_lines(2 * INIT_COMMANDS)
 
 
+async def test_wait_disconnected_returns_at_once_without_a_connection(panel):
+    async with asyncio.timeout(1):
+        await panel.wait_disconnected()
+
+
+async def test_wait_disconnected_waits_until_the_lost_connection_is_purged(
+    panel_server, panel_client
+):
+    """The wait ends only once what the panel reported is forgotten, so a new
+    connection does not start with it."""
+    await panel_client.connect(retries=0)
+    await handle_raw_panel_lines(panel_client, RAW_PANEL_MODEL_LINE)
+    waiting = asyncio.create_task(panel_client.wait_disconnected())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    panel_server.hang_up()
+    assert await panel_client.receive() is None
+    async with asyncio.timeout(1):
+        await waiting
+    assert panel_client.info["model"] is None
+
+
 async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
     request = raw_panel_sent_line(panel_client.cmd_get_panel_info())
     panel_server.script[request] = ["_model=SK_WAVEBOARD", "_serial=0123"]

@@ -1,0 +1,114 @@
+"""The panel supervisor, and later the MOTU supervisor."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Protocol
+
+logger = logging.getLogger(__name__)
+
+
+class SupervisedPanel(Protocol):
+    """The panel that a PanelSupervisor keeps connected (raw_panel.RawPanel)."""
+
+    host: str
+    port: int
+    connected: bool
+
+    async def connect(self, *, retries: int | None) -> None: ...
+
+    async def disconnect(self, *, purge: bool = False) -> None: ...
+
+    async def wait_ready(self) -> None: ...
+
+    async def wait_disconnected(self) -> None: ...
+
+    async def handle_requests(self) -> None: ...
+
+    async def process_buffers(self) -> None: ...
+
+
+class PanelSupervisor:
+    """Connects the panel, runs its loops while it is connected, and connects it
+    again after the connection is lost, until run() is cancelled.
+
+    A failed attempt is retried after min_retry_interval, and the wait doubles
+    with each further failure up to max_retry_interval. It starts over once a
+    connection has become ready, so a panel that accepts the connection and
+    closes it at once keeps backing off, while a connection lost after it was
+    ready is retried at once.
+    """
+
+    def __init__(
+        self,
+        panel: SupervisedPanel,
+        *,
+        min_retry_interval: float,
+        max_retry_interval: float,
+    ) -> None:
+        self._panel = panel
+        self._min_retry_interval = min_retry_interval
+        self._max_retry_interval = max_retry_interval
+
+    async def run(self) -> None:
+        """Keep the panel connected until cancelled."""
+        retry_interval = self._min_retry_interval
+        while True:
+            if await self._connect() and await self._serve():
+                retry_interval = self._min_retry_interval
+                continue
+            logger.info("Next connection attempt in %s s", retry_interval)
+            await asyncio.sleep(retry_interval)
+            retry_interval = min(retry_interval * 2, self._max_retry_interval)
+
+    async def _connect(self) -> bool:
+        """Make one connection attempt. Returns whether the panel is connected."""
+        try:
+            await self._panel.connect(retries=0)
+        except Exception as e:
+            logger.warning(
+                "Connecting to %s:%s failed (%s)",
+                self._panel.host,
+                self._panel.port,
+                type(e).__name__,
+            )
+            logger.debug("%r", e)
+            await self._close()
+        return self._panel.connected
+
+    async def _serve(self) -> bool:
+        """Run the panel loops until the connection is lost or a loop ends, and
+        close the connection if it is still open. Returns whether the panel
+        became ready on this connection."""
+        # The watchers start first, so they see the panel become ready even if
+        # the connection is lost in the same turn of the event loop.
+        ready = asyncio.create_task(self._panel.wait_ready())
+        lost = asyncio.create_task(self._panel.wait_disconnected())
+        loops = [
+            asyncio.create_task(self._panel.handle_requests(), name="panel requests"),
+            asyncio.create_task(self._panel.process_buffers(), name="panel buffers"),
+        ]
+        tasks = [ready, lost, *loops]
+        try:
+            await asyncio.wait([lost, *loops], return_when=asyncio.FIRST_COMPLETED)
+            became_ready = ready.done()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for loop in loops:
+            if not loop.cancelled():
+                logger.error(
+                    "Panel loop %s ended unexpectedly",
+                    loop.get_name(),
+                    exc_info=loop.exception(),
+                )
+        await self._close()
+        return became_ready
+
+    async def _close(self) -> None:
+        """Close a connection that is still open and forget what the panel
+        reported on it."""
+        if self._panel.connected:
+            await self._panel.disconnect(purge=True)

@@ -107,6 +107,9 @@ class RawPanel:
         self._panel_map = {}
         self._panel_topology = {"svgbase": None, "HWC": None}
         self._ready_event = asyncio.Event()
+        # Set while the panel is not connected and no disconnect is under way.
+        self._disconnected_event = asyncio.Event()
+        self._disconnected_event.set()
         self.panel_brightness_leds = panel_brightness_leds
         self.panel_brightness_oleds = panel_brightness_oleds
         self.panel_dimmed_gain = panel_dimmed_gain
@@ -164,6 +167,12 @@ class RawPanel:
     async def wait_ready(self) -> None:
         """Wait until the panel is ready."""
         await self._ready_event.wait()
+
+    async def wait_disconnected(self) -> None:
+        """Wait until the panel is disconnected: at once while it is not
+        connected, otherwise until disconnect() has closed the connection and,
+        when asked to, forgotten what the panel reported on it."""
+        await self._disconnected_event.wait()
 
     def _session_started(self) -> bool:
         topology = self._panel_topology["HWC"]
@@ -402,6 +411,7 @@ class RawPanel:
                 else:
                     self._configure_socket(self._writer)
                     self.connected = True
+                    self._disconnected_event.clear()
                     logger.info(
                         "Connected to %s:%s after %s attempts.",
                         self.host,
@@ -474,6 +484,7 @@ class RawPanel:
                 self._purge_panel_state()
         finally:
             self._disconnect_in_progress = False
+            self._disconnected_event.set()
 
     def _purge_panel_state(self) -> None:
         """Forget what the panel reported on the connection that was lost."""
