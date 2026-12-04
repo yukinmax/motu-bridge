@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     panel_dimmed_gain: Annotated[int, Field(ge=0, le=64)] = 20
 
     # Server lifecycle
-    startup_timeout: Timeout = 500
+    startup_timeout: Timeout = 60
     shutdown_timeout: Annotated[float, Field(gt=0)] = 5
 
     @field_validator("log_level", mode="before")

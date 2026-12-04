@@ -165,7 +165,7 @@ The application connects to the panel in the background and reconnects whenever 
 
 | Environment variable | TOML key | Default | Description |
 | --- | --- | --- | --- |
-| `MOTU_BRIDGE_STARTUP_TIMEOUT` | `startup_timeout` | `500` | Seconds the server waits for application startup to finish. `0` waits indefinitely. |
+| `MOTU_BRIDGE_STARTUP_TIMEOUT` | `startup_timeout` | `60` | Seconds the server waits for application startup to finish. `0` waits indefinitely. |
 | `MOTU_BRIDGE_SHUTDOWN_TIMEOUT` | `shutdown_timeout` | `5` | Upper bound, in seconds, on stopping the background loops at shutdown (greater than `0`) |
 
 Hypercorn is configured through `src/hypercorn_config.py` (`--config file:hypercorn_config.py`) and must be started with `python -m hypercorn` from the `src` directory so the settings module is importable. It takes the bind address, startup timeout and log level from the settings above, and propagates Hypercorn's loggers to the application's log output. A `--bind` option on the Hypercorn command line takes precedence over `MOTU_BRIDGE_API_HOST` and `MOTU_BRIDGE_API_PORT`.
