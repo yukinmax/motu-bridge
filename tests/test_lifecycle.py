@@ -9,12 +9,12 @@ import pytest
 import api
 
 LOOPS = (
-    (api.skaarhoj_panel, "handle_requests"),
-    (api.skaarhoj_panel, "process_buffers"),
+    (api.panel_supervisor, "run"),
     (api.motu_ds, "poll"),
     (api.motu_ms, "poll"),
 )
-STOPPABLE = {owner for owner, _ in LOOPS}
+# What run_loops stops, besides cancelling the loops.
+STOPPABLE = (api.skaarhoj_panel, api.motu_ds, api.motu_ms)
 # Quart's shutdown timeout for these tests. A shutdown that waits for the loops
 # takes this long, and one that stops them takes a fraction of it.
 SHUTDOWN_TIMEOUT = 2
@@ -36,7 +36,6 @@ def idle_app(monkeypatch) -> None:
     loop idles."""
     for endpoint in (api.motu_ds, api.motu_ms):
         monkeypatch.setattr(endpoint, "refresh", AsyncMock())
-    monkeypatch.setattr(api.skaarhoj_panel, "connect", AsyncMock())
     for owner, name in LOOPS:
         monkeypatch.setattr(owner, name, idle)
     # stop() is final, so restore the flags it sets.
@@ -60,9 +59,24 @@ async def test_shutdown_stops_the_loops_at_once(idle_app):
     assert all(owner._stopped for owner in STOPPABLE)
 
 
+async def test_the_panel_is_left_to_the_supervisor(idle_app, monkeypatch):
+    """Startup does not wait for the panel to connect, and run_loops starts the
+    supervisor, which runs the panel loops, instead of running them itself."""
+    supervisor_run = AsyncMock(side_effect=idle)
+    monkeypatch.setattr(api.panel_supervisor, "run", supervisor_run)
+    panel_calls = {
+        name: AsyncMock() for name in ("connect", "handle_requests", "process_buffers")
+    }
+    for name, call in panel_calls.items():
+        monkeypatch.setattr(api.skaarhoj_panel, name, call)
+    assert await run_app() < SHUTDOWN_TIMEOUT / 2
+    supervisor_run.assert_awaited_once()
+    assert [name for name, call in panel_calls.items() if call.called] == []
+
+
 async def test_a_failing_loop_is_logged_once(idle_app, monkeypatch, caplog):
-    monkeypatch.setattr(api.skaarhoj_panel, "process_buffers", fail)
+    monkeypatch.setattr(api.panel_supervisor, "run", fail)
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
     failures = [r for r in caplog.records if r.name == "api"]
     assert [r.exc_info[0] for r in failures] == [RuntimeError]
-    assert "panel buffers" in failures[0].getMessage()
+    assert "panel supervisor" in failures[0].getMessage()

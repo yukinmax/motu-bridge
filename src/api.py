@@ -12,6 +12,7 @@ import mappings
 import mixer
 import motu
 import raw_panel
+import supervisors
 from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS, FEED_PANEL_MAP
 from settings import settings
 
@@ -72,10 +73,14 @@ skaarhoj_panel = raw_panel.RawPanel(
     panel_brightness_leds=settings.panel_brightness_leds,
     panel_brightness_oleds=settings.panel_brightness_oleds,
     panel_dimmed_gain=settings.panel_dimmed_gain,
-    connect_retry_interval=settings.panel_connect_retry_interval,
     connect_timeout=settings.panel_connect_timeout,
     send_timeout=settings.panel_send_timeout,
     wakeup_min_interval=settings.panel_wakeup_min_interval,
+)
+panel_supervisor = supervisors.PanelSupervisor(
+    skaarhoj_panel,
+    min_retry_interval=settings.panel_connect_retry_min_interval,
+    max_retry_interval=settings.panel_connect_retry_max_interval,
 )
 
 # Shared by the REST API and the panel.
@@ -109,7 +114,10 @@ def _log_loop_failure(task: asyncio.Task) -> None:
 
 
 async def run_loops() -> None:
-    """Run the panel and MOTU loops until the app shuts down.
+    """Run the panel supervisor and the MOTU loops until the app shuts down.
+
+    The supervisor connects the panel in the background and runs the panel
+    loops while it is connected, so startup does not wait for the panel.
 
     Quart waits for its background tasks to end before it runs after_serving,
     so loops stopped there would always run out the shutdown timeout. This task
@@ -118,8 +126,7 @@ async def run_loops() -> None:
     loops = [
         asyncio.create_task(coro, name=name)
         for name, coro in (
-            ("panel requests", skaarhoj_panel.handle_requests()),
-            ("panel buffers", skaarhoj_panel.process_buffers()),
+            ("panel supervisor", panel_supervisor.run()),
             ("datastore poll", motu_ds.poll(diff_check=False)),
             ("meters poll", motu_ms.poll(idle_interval=settings.meters_idle_interval)),
         )
@@ -143,7 +150,6 @@ async def startup() -> None:
     await motu_ds.refresh(handle_changes=False)
     await motu_ms.refresh(handle_changes=False)
     logger.info("Initial data refresh has completed")
-    await skaarhoj_panel.connect(retries=settings.panel_connect_retries)
     app.add_background_task(run_loops)
 
 

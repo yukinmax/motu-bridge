@@ -16,7 +16,7 @@ class SupervisedPanel(Protocol):
     port: int
     connected: bool
 
-    async def connect(self, *, retries: int | None) -> None: ...
+    async def connect(self) -> None: ...
 
     async def disconnect(self, *, purge: bool = False) -> None: ...
 
@@ -65,8 +65,8 @@ class PanelSupervisor:
     async def _connect(self) -> bool:
         """Make one connection attempt. Returns whether the panel is connected."""
         try:
-            await self._panel.connect(retries=0)
-        except Exception as e:
+            await self._panel.connect()
+        except OSError as e:  # includes ConnectionError and TimeoutError
             logger.warning(
                 "Connecting to %s:%s failed (%s)",
                 self._panel.host,
@@ -74,6 +74,13 @@ class PanelSupervisor:
                 type(e).__name__,
             )
             logger.debug("%r", e)
+            await self._close()
+        except Exception:
+            logger.exception(
+                "Connecting to %s:%s failed unexpectedly",
+                self._panel.host,
+                self._panel.port,
+            )
             await self._close()
         return self._panel.connected
 

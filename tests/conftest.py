@@ -61,7 +61,6 @@ def panel_settings() -> dict:
         "panel_brightness_leds": 4,
         "panel_brightness_oleds": 2,
         "panel_dimmed_gain": 20,
-        "connect_retry_interval": 0,
         "connect_timeout": 1,
         "send_timeout": 1,
         "wakeup_min_interval": 0,
