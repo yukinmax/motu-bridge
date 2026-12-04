@@ -735,16 +735,20 @@ async def test_wait_disconnected_waits_until_the_lost_connection_is_purged(
 ):
     """The wait ends only once what the panel reported is forgotten, so a new
     connection does not start with it."""
+
+    async def model_once_disconnected() -> str | None:
+        await panel_client.wait_disconnected()
+        return panel_client.info["model"]
+
     await panel_client.connect(retries=0)
     await handle_raw_panel_lines(panel_client, RAW_PANEL_MODEL_LINE)
-    waiting = asyncio.create_task(panel_client.wait_disconnected())
+    waiting = asyncio.create_task(model_once_disconnected())
     await asyncio.sleep(0)
     assert not waiting.done()
     panel_server.hang_up()
     assert await panel_client.receive() is None
     async with asyncio.timeout(1):
-        await waiting
-    assert panel_client.info["model"] is None
+        assert await waiting is None
 
 
 async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
