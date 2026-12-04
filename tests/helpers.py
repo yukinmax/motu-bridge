@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Iterable
 
 import raw_panel
 
@@ -44,6 +45,11 @@ RAW_PANEL_SESSION_START_LINES = [
 ]
 
 
+def raw_panel_map_lines(hwcids: Iterable[int]) -> list[str]:
+    """The map lines of a Raw Panel whose controls use their own ids."""
+    return [f"map={hwcid}:{hwcid}" for hwcid in hwcids]
+
+
 async def handle_raw_panel_lines(panel: raw_panel.RawPanel, *lines: str) -> None:
     """Handle the lines as if the Raw Panel had sent them to the bridge."""
     for line in lines:
@@ -70,3 +76,12 @@ async def wait_until_panel_hwcids_availability_reported(
         async with asyncio.timeout(1):
             await task
     assert panel._availability_report_task is None
+
+
+async def handle_raw_panel_map_until_reported(
+    panel: raw_panel.RawPanel, hwcids: Iterable[int]
+) -> None:
+    """Handle the map lines of the controls with these ids, and wait until the
+    ready panel has reported them available."""
+    await handle_raw_panel_lines(panel, *raw_panel_map_lines(hwcids))
+    await wait_until_panel_hwcids_availability_reported(panel)

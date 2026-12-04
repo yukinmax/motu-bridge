@@ -404,6 +404,35 @@ async def test_available_hwcids_lists_each_id_once(panel):
 
 
 @pytest.mark.parametrize(
+    ("reported_map_lines", "unreported_map_lines", "hwcids"),
+    [
+        param([], [], set(), id="no-map"),
+        param([], RAW_PANEL_MAP_LINES, set(), id="awaiting-the-report"),
+        param(RAW_PANEL_MAP_LINES, [], {1, 2}, id="reported"),
+        param(RAW_PANEL_MAP_LINES, RAW_PANEL_SLEEPING_MAP_LINES, set(), id="asleep"),
+        param(
+            RAW_PANEL_MAP_LINES,
+            ["map=2:0", "map=2:2"],
+            {1},
+            id="a-control-back-awaiting-the-report",
+        ),
+    ],
+)
+async def test_reported_available_hwcids_leave_out_ids_awaiting_the_report(
+    ready_panel,
+    short_availability_report_settle_delay,
+    reported_map_lines,
+    unreported_map_lines,
+    hwcids,
+):
+    """An available id counts once the change handlers have been told."""
+    await handle_raw_panel_lines(ready_panel, *reported_map_lines)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines(ready_panel, *unreported_map_lines)
+    assert ready_panel.reported_available_hwcids == hwcids
+
+
+@pytest.mark.parametrize(
     ("map_value", "hwcid"),
     [
         param("5", 5, id="plain"),

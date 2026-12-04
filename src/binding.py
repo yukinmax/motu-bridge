@@ -550,7 +550,7 @@ class PanelController:
         self, d: dict, *, origin: str | None = None
     ) -> None:
         # TODO: Consider waking the panel
-        await self._send(self._data_feedback(d, origin=origin))
+        await self._send(self._live_feedback(self._data_feedback(d, origin=origin)))
 
     def _data_feedback(
         self,
@@ -685,7 +685,19 @@ class PanelController:
         return bundle
 
     async def _process_meters_feedback(self, d: dict) -> None:
-        await self._send(await self._meter_feedback(d))
+        await self._send(self._live_feedback(await self._meter_feedback(d)))
+
+    def _live_feedback(self, messages: list[dict]) -> list[dict]:
+        """The live messages for the controls the panel has reported available.
+        The others are held: the map report re-sends their feedback from the
+        current snapshots, in one write with the other controls reported with
+        it."""
+        reported_available = self._panel.reported_available_hwcids
+        return [
+            message
+            for message in messages
+            if reported_available.issuperset(message["HWCIDs"])
+        ]
 
     async def _meter_feedback(
         self, d: dict, *, hwcids: Collection[int] | None = None
