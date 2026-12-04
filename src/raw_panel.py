@@ -155,6 +155,12 @@ class RawPanel:
         hwcids = (available_hwcid(value) for value in self._panel_map.values())
         return frozenset(hwcid for hwcid in hwcids if hwcid is not None)
 
+    @property
+    def reported_available_hwcids(self) -> frozenset[int]:
+        """The available ids that the availability report has already sent on
+        FEED_PANEL_MAP. Ids still waiting for that report are left out."""
+        return self.available_hwcids - self._availability_report_hwcids
+
     async def wait_ready(self) -> None:
         """Wait until the panel is ready."""
         await self._ready_event.wait()

@@ -9,7 +9,7 @@ from pytest import param
 
 import binding
 import motu
-from feeds import FEED_METERS, FEED_PANEL_MAP
+from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_MAP
 from helpers import (
     METER_PATH,
     MUTE_PATH,
@@ -17,6 +17,8 @@ from helpers import (
     SEND_PATH,
     handle_raw_panel_lines,
     handle_raw_panel_lines_one_per_turn,
+    handle_raw_panel_map_until_reported,
+    raw_panel_map_lines,
     wait_until_panel_hwcids_availability_reported,
 )
 from mixer import MixerService
@@ -51,6 +53,12 @@ METER_UNITY = 833  # 1 + 999 * 60 / 72 = 833.5
 METER_MINUS_6_DB = 749  # gain 0.5: 1 + 999 * 53.98 / 72 = 749.96
 MINUS_5_DB = 0.562341  # 10 ** (-5 / 20), as the MOTU stores it
 PLUS_12_DB = 3.981072  # 10 ** (12 / 20)
+
+# Every slot and the peaks hold a full-scale sample on channel 0.
+FULL_SCALE_METERS_DATA = {
+    f"{METER_PATH}/{slot}": [motu.METER_SCALE]
+    for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
+}
 
 # ---------------------------------------------------------------------------
 # Tapers
@@ -196,9 +204,12 @@ def _panel_controller(
 
 
 @pytest.fixture
-def controller(store, http, panel) -> binding.MotuController:
+async def controller(
+    store, http, ready_panel, short_availability_report_settle_delay
+) -> binding.MotuController:
     """Both controllers around a DataStore over the fake HTTP client, as api.py
-    wires them. The DataStore shares the fake store's data."""
+    wires them, with the feedback controls available. The DataStore shares the
+    fake store's data."""
     ds = motu.DataStore(
         http,
         host="motu",
@@ -209,8 +220,9 @@ def controller(store, http, panel) -> binding.MotuController:
         mutate_retries=None,
     )
     ds.data = store.data
-    feedback = _panel_controller(FEEDBACK, panel=panel, datastore=ds, http=http)
+    feedback = _panel_controller(FEEDBACK, panel=ready_panel, datastore=ds, http=http)
     ds.add_change_handler(feedback)
+    await handle_raw_panel_map_until_reported(ready_panel, ALL_CONTROLS)
     service = MixerService(ds, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 
@@ -253,6 +265,11 @@ def _feedback(sent: list) -> list[tuple[int, str, object]]:
             if "HWCMode" in state:
                 out.append((hwcid, "mode", state["HWCMode"].get("State", 0)))
     return out
+
+
+def _mono_meter_display(hwcid: int) -> dict:
+    """The feedback target of a mono meter display on channel 0."""
+    return {"hwcid": hwcid, "channels": [0], "audio_meter": {"mono": True}}
 
 
 @pytest.mark.parametrize(
@@ -441,9 +458,18 @@ async def test_motu_controller_logs_unknown_paths(
         param(False, {MUTE_PATH: 1.0}, {}, id="post-fader-muted"),
     ],
 )
-async def test_panel_controller_meters(store, panel, http, pre_fader, initial, meter):
+async def test_panel_controller_meters(
+    store,
+    ready_panel,
+    http,
+    short_availability_report_settle_delay,
+    pre_fader,
+    initial,
+    meter,
+):
     """One meters update at 0 dB on channel 0. A post-fader meter is scaled by
     the fader gain and drops to silence when muted."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
     store.data.update(initial)
     feedback = _panel_controller(
         {
@@ -459,7 +485,7 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
                 }
             }
         },
-        panel=panel,
+        panel=ready_panel,
         datastore=store,
         http=http,
     )
@@ -471,15 +497,10 @@ async def test_panel_controller_meters(store, panel, http, pre_fader, initial, m
         },
         feed=FEED_METERS,
     )
-    assert panel.sent == [
-        panel.cmd_wakeup(),
-        panel.hwc_meter(METER_HWC, mono=True, **meter),
+    assert ready_panel.sent == [
+        ready_panel.cmd_wakeup(),
+        ready_panel.hwc_meter(METER_HWC, mono=True, **meter),
     ]
-
-
-def _mono_meter_display(hwcid: int) -> dict:
-    """The feedback target of a mono meter display on channel 0."""
-    return {"hwcid": hwcid, "channels": [0], "audio_meter": {"mono": True}}
 
 
 @pytest.mark.parametrize(
@@ -541,11 +562,7 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
         panel=panel,
         datastore=store,
         http=http,
-        # Every slot and the peaks hold a full-scale sample on channel 0.
-        meters_data={
-            f"{METER_PATH}/{slot}": [motu.METER_SCALE]
-            for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
-        },
+        meters_data=FULL_SCALE_METERS_DATA,
     )
     with caplog.at_level(logging.INFO, logger="binding"):
         await controller.on_change({"hwcids": hwcids}, feed=FEED_PANEL_MAP)
@@ -571,17 +588,23 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
     ],
 )
 async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
-    store, panel, http, appeared, meter_resent
+    store,
+    ready_panel,
+    http,
+    short_availability_report_settle_delay,
+    appeared,
+    meter_resent,
 ):
     """Re-sending the feedback of controls that include no meter keeps the last
     peaks, so the next live meter update with the same samples sends nothing.
     Re-sending a meter forces it out even though its samples are unchanged."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
     controller = _panel_controller(
         {
             **FEEDBACK,
             METER_PATH: {"display1": _mono_meter_display(METER_HWC)},
         },
-        panel=panel,
+        panel=ready_panel,
         datastore=store,
         http=http,
         # Slot 0 is the previous slot of slot 1, and both hold the same sample.
@@ -597,15 +620,99 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
         f"{METER_PATH}/peaks": [motu.METER_SCALE],
     }
     await controller.on_change(live_update, feed=FEED_METERS)
-    assert _meter_hwcids(panel.sent) == [METER_HWC]
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
 
-    panel.sent.clear()
+    ready_panel.sent.clear()
     await controller.on_change({"hwcids": appeared}, feed=FEED_PANEL_MAP)
-    assert _meter_hwcids(panel.sent) == ([METER_HWC] if meter_resent else [])
+    assert _meter_hwcids(ready_panel.sent) == ([METER_HWC] if meter_resent else [])
 
-    panel.sent.clear()
+    ready_panel.sent.clear()
     await controller.on_change(live_update, feed=FEED_METERS)
-    assert _meter_hwcids(panel.sent) == []
+    assert _meter_hwcids(ready_panel.sent) == []
+
+
+@pytest.mark.parametrize(
+    ("feed", "stored", "change", "hwcid", "wakes", "feedback", "meters"),
+    [
+        param(
+            FEED_DATASTORE,
+            {MUTE_PATH: 1.0},
+            {MUTE_PATH: 1.0},
+            MUTE_BUTTON_HWC,
+            False,
+            [(MUTE_BUTTON_HWC, "mode", 4)],
+            [],
+            id="datastore",
+        ),
+        param(
+            FEED_METERS,
+            {},
+            {
+                f"{METER_PATH}/0": [motu.METER_SCALE],
+                f"{METER_PATH}/peaks": [motu.METER_SCALE],
+            },
+            METER_HWC,
+            True,
+            [],
+            [METER_HWC],
+            id="meters",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("reported_map_lines", "unreported_map_lines"),
+    [
+        param([], [], id="not-in-the-map"),
+        param(["map={hwcid}:{hwcid}"], ["map={hwcid}:0"], id="asleep"),
+        param([], ["map={hwcid}:{hwcid}"], id="awaiting-the-report"),
+    ],
+)
+async def test_live_feedback_is_held_until_the_control_is_reported(
+    store,
+    ready_panel,
+    http,
+    short_availability_report_settle_delay,
+    feed,
+    stored,
+    change,
+    hwcid,
+    wakes,
+    feedback,
+    meters,
+    reported_map_lines,
+    unreported_map_lines,
+):
+    """A live change for a control the panel has not reported available is not
+    sent, while a meters update still wakes the panel. The report re-sends the
+    control's feedback from the snapshots, which hold the change. The map lines
+    are templates for the control's id."""
+    controller = _panel_controller(
+        {**FEEDBACK, METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+        meters_data=FULL_SCALE_METERS_DATA,
+    )
+    ready_panel.add_change_handler(controller, feeds={FEED_PANEL_MAP})
+    await handle_raw_panel_lines(
+        ready_panel, *[line.format(hwcid=hwcid) for line in reported_map_lines]
+    )
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines(
+        ready_panel, *[line.format(hwcid=hwcid) for line in unreported_map_lines]
+    )
+    ready_panel.sent.clear()
+    store.data.update(stored)
+    await controller.on_change(change, feed=feed)
+    assert (_feedback(ready_panel.sent), _meter_hwcids(ready_panel.sent)) == ([], [])
+    assert (ready_panel.cmd_wakeup() in ready_panel.sent) == wakes
+
+    ready_panel.sent.clear()
+    await handle_raw_panel_map_until_reported(ready_panel, [hwcid])
+    assert (_feedback(ready_panel.sent), _meter_hwcids(ready_panel.sent)) == (
+        feedback,
+        meters,
+    )
 
 
 async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
@@ -621,7 +728,7 @@ async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
     session_start = [
         RAW_PANEL_MODEL_LINE,
         f"_panelTopology_HWC={json.dumps(topology)}",
-        *[f"map={hwcid}:{hwcid}" for hwcid in ALL_CONTROLS],
+        *raw_panel_map_lines(ALL_CONTROLS),
     ]
     await handle_raw_panel_lines_one_per_turn(connected_panel, *session_start)
     await wait_until_panel_hwcids_availability_reported(connected_panel)
