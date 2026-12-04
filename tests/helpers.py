@@ -15,6 +15,10 @@ CHAN1_MUTE_PATH = "mix/chan/1/matrix/mute"
 UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
 METER_PATH = "mix/level"
 ERR_SCALES = "'scale' must be one of: linear, db, fader"
+# PanelSupervisor retry intervals short enough for tests, in seconds. The max
+# is not a doubling of the min, so a delay that reaches it is cut to it.
+SUPERVISOR_MIN_RETRY_INTERVAL = 0.001
+SUPERVISOR_MAX_RETRY_INTERVAL = 0.003
 
 
 def err_no_such_path(path: str) -> str:

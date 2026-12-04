@@ -1,9 +1,10 @@
 """Fixtures for the MOTU, its HTTP API and the panel. The fakes they build are
 in fakes.py."""
 
+import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,11 @@ from fakes import FakeHTTP, FakeStore, PanelServer, RecordingHandler, RecordingP
 from helpers import (
     RAW_PANEL_EMPTY_TOPOLOGY_LINE,
     RAW_PANEL_MODEL_LINE,
+    SUPERVISOR_MAX_RETRY_INTERVAL,
+    SUPERVISOR_MIN_RETRY_INTERVAL,
     handle_raw_panel_lines,
 )
+from supervisors import PanelSupervisor, SupervisedPanel
 
 DATASTORE = json.loads((Path(__file__).parent / "fixtures/datastore.json").read_text())
 
@@ -118,3 +122,25 @@ async def panel_client(
     yield client
     client.stop()
     await client.disconnect()
+
+
+@pytest.fixture
+async def supervise() -> AsyncIterator[Callable[[SupervisedPanel], asyncio.Task]]:
+    """Start a PanelSupervisor for a panel as a task, with the test retry
+    intervals. The tasks still running are cancelled at teardown."""
+    tasks: list[asyncio.Task] = []
+
+    def start(panel: SupervisedPanel) -> asyncio.Task:
+        supervisor = PanelSupervisor(
+            panel,
+            min_retry_interval=SUPERVISOR_MIN_RETRY_INTERVAL,
+            max_retry_interval=SUPERVISOR_MAX_RETRY_INTERVAL,
+        )
+        task = asyncio.create_task(supervisor.run(), name="panel supervisor")
+        tasks.append(task)
+        return task
+
+    yield start
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

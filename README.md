@@ -82,6 +82,7 @@ The application is wired together in `src/api.py`. At startup it opens the share
 │   ├── mappings.py                HWC to MOTU path control table and MOTU path to panel feedback table
 │   ├── motu.py                    Async HTTP client, MOTU datastore and meters long-polling
 │   ├── raw_panel.py               SKAARHOJ RAW panel TCP client and message builders
+│   ├── supervisors.py             Panel supervisor, and later the MOTU supervisor
 │   ├── settings.py                Layered settings (environment, TOML file, defaults)
 │   └── hypercorn_config.py        Hypercorn settings (bind address, log level, startup timeout, log propagation)
 └── tests/                         pytest suite, with a trimmed MOTU datastore as its fixture
