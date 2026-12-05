@@ -119,7 +119,6 @@ async def panel_client(
         **{**panel_settings, "host": "127.0.0.1", "port": panel_server.port}
     )
     yield client
-    client.stop()
     await client.disconnect()
 
 

@@ -137,7 +137,6 @@ async def run_loops() -> None:
     try:
         await app.shutdown_event.wait()
     finally:
-        skaarhoj_panel.stop()
         motu_ds.stop()
         motu_ms.stop()
         for loop in loops:

@@ -12,7 +12,6 @@ from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandle
 
 logger = logging.getLogger(__name__)
 
-_STATE_POLL_INTERVAL = 0.1  # seconds between checks while waiting for the panel
 _AVAILABILITY_REPORT_SETTLE_DELAY = (
     0.1  # seconds without a new map entry before the new ones are reported
 )
@@ -54,6 +53,11 @@ def normalize_hwc_value(value: str) -> str:
         return value
 
 
+async def _wait_for_cancellation() -> None:
+    """Suspend until the task is cancelled; the supervisor ends panel loops this way."""
+    await asyncio.get_running_loop().create_future()
+
+
 class RawPanel:
     def __init__(
         self,
@@ -75,7 +79,6 @@ class RawPanel:
         self.host = str(host)
         self.port = int(port)
         self.connected = False
-        self._stopped = False
         self._reader = None
         self._writer = None
         self._sys_stat = None
@@ -348,10 +351,6 @@ class RawPanel:
         except OSError as e:
             logger.debug("Could not configure panel socket options: %s", e)
 
-    def stop(self) -> None:
-        """Signal long-running loops to exit; blocks reconnect."""
-        self._stopped = True
-
     def add_change_handler(
         self, handler: ChangeHandler, *, feeds: Collection[str] | None = None
     ) -> None:
@@ -363,9 +362,6 @@ class RawPanel:
 
         Only one caller connects and disconnects (supervisors.PanelSupervisor),
         and it closes the previous connection with disconnect() first."""
-        if self._stopped:
-            logger.info("Shutdown is in progress, connect aborted")
-            return
         logger.info("Connecting to %s:%s...", self.host, self.port)
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port),
@@ -375,8 +371,7 @@ class RawPanel:
         self.connected = True
         self._lost_event.clear()
         logger.info("Connected to %s:%s", self.host, self.port)
-        if not self._stopped:
-            await self.initialize()
+        await self.initialize()
 
     async def initialize(self) -> None:
         # Responses from the panel are handled only after the panel
@@ -509,7 +504,7 @@ class RawPanel:
     async def process_buffers(self) -> None:
         logger.info("Processing buffered hardware changes...")
         try:
-            while not self._stopped:
+            while True:
                 if not self._hw_change_buffer:
                     await asyncio.sleep(self.idle_sleep)
                     continue
@@ -532,10 +527,11 @@ class RawPanel:
     async def handle_requests(self) -> None:
         logger.info("Handling requests from the panel...")
         try:
-            while not self._stopped:
+            while True:
                 r = await self.receive()
                 if r is None:
-                    await asyncio.sleep(_STATE_POLL_INTERVAL)
+                    if not self.connected:
+                        await _wait_for_cancellation()
                     continue
                 try:
                     await self.handle_request(r)
@@ -572,7 +568,7 @@ class RawPanel:
         is re-sent for the controls that appear in the map once it is connected
         again. A failed write reports the connection lost."""
         writer = self._writer
-        if self._stopped or not self.connected or writer is None:
+        if not self.connected or writer is None:
             return
 
         payload = json.dumps(message, separators=(",", ":"))
@@ -596,7 +592,7 @@ class RawPanel:
         not be decoded. A failed read or the end of the stream reports the
         connection lost."""
         reader = self._reader
-        if self._stopped or not self.connected or reader is None:
+        if not self.connected or reader is None:
             return None
         try:
             raw_record = await reader.readline()
