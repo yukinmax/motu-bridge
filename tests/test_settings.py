@@ -61,6 +61,16 @@ def test_example_config_loads(monkeypatch):
         param("motu_refresh_retries", -2, id="retries-below-minus-one"),
         param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
         param(
+            "panel_connect_retry_min_interval",
+            0,
+            id="panel-connect-retry-min-interval-zero",
+        ),
+        param(
+            "panel_connect_retry_min_interval",
+            0.5,
+            id="panel-connect-retry-min-interval-below-one-second",
+        ),
+        param(
             "panel_connect_retry_max_interval",
             9,
             id="panel-connect-retry-max-interval-below-the-interval",
@@ -77,6 +87,11 @@ def test_panel_connect_retry_max_interval_may_equal_the_interval():
         panel_connect_retry_min_interval=30, panel_connect_retry_max_interval=30
     )
     assert settings.panel_connect_retry_max_interval == 30
+
+
+def test_panel_connect_retry_min_interval_may_be_one_second():
+    settings = Settings(panel_connect_retry_min_interval=1)
+    assert settings.panel_connect_retry_min_interval == 1
 
 
 def test_zero_timeout_and_minus_one_retries_mean_none():

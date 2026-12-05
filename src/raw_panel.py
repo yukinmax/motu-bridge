@@ -12,9 +12,8 @@ from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandle
 
 logger = logging.getLogger(__name__)
 
-_AVAILABILITY_REPORT_SETTLE_DELAY = (
-    0.1  # seconds without a new map entry before the new ones are reported
-)
+# Seconds without a new map entry before the new ones are reported.
+_AVAILABILITY_REPORT_SETTLE_DELAY = 0.1
 _CLOSE_TIMEOUT = 2  # seconds to wait for a graceful disconnect
 
 # TCP keepalive: a dead connection is detected in about 19 s
@@ -415,6 +414,8 @@ class RawPanel:
         self.connected = False
         self._refresh_ready()
         self._cancel_availability_report()
+        # Changes buffered on this connection are not written after the next one.
+        self._hw_change_buffer.clear()
 
         if writer is not None:
             try:
@@ -461,12 +462,14 @@ class RawPanel:
     async def wakeup(self, *, force: bool = False) -> None:
         """Send wakeup message.
 
-        Throttled by default so high-rate feedback does not spam the panel.
+        Throttled by default so high-rate feedback does not spam the panel. A
+        wakeup that was not sent does not count towards the throttle.
         """
         now = time.perf_counter()
-        if force or (now - self._last_wakeup) > self._wakeup_min_interval:
-            # TODO: Reset the panel sleep timeout if it is different from the property
-            await self.send(self.cmd_wakeup())
+        if not force and (now - self._last_wakeup) <= self._wakeup_min_interval:
+            return
+        # TODO: Reset the panel sleep timeout if it is different from the property
+        if await self.send(self.cmd_wakeup()):
             self._last_wakeup = now
 
     async def handle_request(self, request: str) -> None:
@@ -562,14 +565,15 @@ class RawPanel:
             return states[0]
         return [{"States": states}]
 
-    async def send(self, message: dict | list) -> None:
-        """Write a message to the panel. While the panel is not connected, which
-        includes a connection found lost, the message is dropped: the feedback
-        is re-sent for the controls that appear in the map once it is connected
-        again. A failed write reports the connection lost."""
+    async def send(self, message: dict | list) -> bool:
+        """Write a message to the panel and return whether it was written. While
+        the panel is not connected, which includes a connection found lost, the
+        message is dropped: the feedback is re-sent for the controls that appear
+        in the map once it is connected again. A failed write reports the
+        connection lost."""
         writer = self._writer
         if not self.connected or writer is None:
-            return
+            return False
 
         payload = json.dumps(message, separators=(",", ":"))
         logger.debug("%s", payload)
@@ -585,12 +589,14 @@ class RawPanel:
             logger.debug("Message was not delivered: %s", payload)
             logger.debug("%r", e)
             self._connection_lost(writer, f"{type(e).__name__} on send")
+            return False
+        return True
 
     async def receive(self) -> str | None:
         """Read one line from the panel. None means there is nothing to handle:
-        the panel is not connected, the connection was lost, or the line could
-        not be decoded. A failed read or the end of the stream reports the
-        connection lost."""
+        the panel is not connected, the connection was lost, or the line was too
+        long or could not be decoded. A failed read or the end of the stream
+        reports the connection lost."""
         reader = self._reader
         if not self.connected or reader is None:
             return None
@@ -599,6 +605,11 @@ class RawPanel:
         except OSError as e:
             logger.debug("%r", e)
             self._connection_lost(reader, f"{type(e).__name__} on receive")
+            return None
+        except ValueError as e:
+            # A line over the stream limit. The connection is still good.
+            logger.warning("Dropped a panel line over the stream limit")
+            logger.debug("%r", e)
             return None
 
         # Clean peer close or half-close
