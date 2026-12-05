@@ -141,6 +141,25 @@ class PanelServer:
                 await self._line.wait()
 
 
+class FailingDrain:
+    """A StreamWriter.drain() for a connection that is lost while a message is
+    written: it raises ConnectionResetError once release is set, which it is
+    from the start unless released is False. Each call first waits one turn of
+    the event loop, so sends that start together all reach it."""
+
+    def __init__(self, *, released: bool = True) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        if released:
+            self.release.set()
+
+    async def __call__(self) -> None:
+        self.started.set()
+        await asyncio.sleep(0)
+        await self.release.wait()
+        raise ConnectionResetError("lost")
+
+
 @dataclass(frozen=True)
 class PanelAttempt:
     """What one connect() of a FakeSupervisedPanel does.
@@ -165,9 +184,8 @@ class FakeSupervisedPanel:
     one per connect(). Once the script is used up, connect() waits until it is
     cancelled.
 
-    Counts the connect() calls in connect_calls, and records the purge
-    argument of each disconnect() in disconnect_purge_flags and the loops that
-    were cancelled.
+    Counts the connect() and disconnect() calls in connect_calls and
+    disconnect_calls, and records the loops that were cancelled.
     """
 
     def __init__(self, *script: PanelAttempt) -> None:
@@ -175,13 +193,12 @@ class FakeSupervisedPanel:
         self.port = 9923
         self.connected = False
         self.connect_calls = 0
-        self.disconnect_purge_flags: list[bool] = []
+        self.disconnect_calls = 0
         self.cancelled_loops: set[str] = set()
         self._script = list(script)
         self._attempt: PanelAttempt | None = None
         self._ready = asyncio.Event()
-        self._disconnected = asyncio.Event()
-        self._disconnected.set()
+        self._lost = asyncio.Event()
         self._script_used_up = asyncio.Event()
 
     async def connect(self) -> None:
@@ -192,24 +209,23 @@ class FakeSupervisedPanel:
         self._attempt = self._script.pop(0)
         if self._attempt.connects:
             self.connected = True
-            self._disconnected.clear()
+            self._lost.clear()
         if self._attempt.connect_error is not None:
             raise self._attempt.connect_error
 
-    async def disconnect(self, *, purge: bool = False) -> None:
-        self.disconnect_purge_flags.append(purge)
-        self._lose_connection()
+    async def disconnect(self) -> None:
+        self.disconnect_calls += 1
+        self._mark_not_connected()
 
-    def _lose_connection(self) -> None:
+    def _mark_not_connected(self) -> None:
         self.connected = False
         self._ready.clear()
-        self._disconnected.set()
 
     async def wait_ready(self) -> None:
         await self._ready.wait()
 
-    async def wait_disconnected(self) -> None:
-        await self._disconnected.wait()
+    async def wait_lost(self) -> None:
+        await self._lost.wait()
 
     async def handle_requests(self) -> None:
         await self._run_loop("handle_requests")
@@ -229,7 +245,8 @@ class FakeSupervisedPanel:
                     self._ready.set()
                 await asyncio.sleep(0)
                 if attempt.lost:
-                    self._lose_connection()
+                    self._mark_not_connected()
+                    self._lost.set()
             if attempt.ending_loop == name:
                 if attempt.loop_error is not None:
                     raise attempt.loop_error

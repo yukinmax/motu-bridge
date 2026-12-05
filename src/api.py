@@ -117,7 +117,8 @@ async def run_loops() -> None:
     """Run the panel supervisor and the MOTU loops until the app shuts down.
 
     The supervisor connects the panel in the background and runs the panel
-    loops while it is connected, so startup does not wait for the panel.
+    loops while it is connected, so startup does not wait for the panel. It
+    closes the panel connection when it is cancelled.
 
     Quart waits for its background tasks to end before it runs after_serving,
     so loops stopped there would always run out the shutdown timeout. This task
@@ -156,7 +157,6 @@ async def startup() -> None:
 @app.after_serving
 async def shutdown() -> None:
     logger.info("Shutting down...")
-    await skaarhoj_panel.disconnect()
     await motu_http_client.close()
     logger.info("Shutdown complete")
 

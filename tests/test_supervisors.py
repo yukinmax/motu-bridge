@@ -2,11 +2,12 @@
 
 import asyncio
 import logging
+from unittest.mock import AsyncMock
 
 import pytest
 from pytest import param
 
-from fakes import FakeSupervisedPanel, PanelAttempt
+from fakes import FailingDrain, FakeSupervisedPanel, PanelAttempt
 from helpers import (
     RAW_PANEL_SESSION_START_LINES,
     SUPERVISOR_MAX_RETRY_INTERVAL,
@@ -25,6 +26,7 @@ REQUESTS_LOOP_RAISES = PanelAttempt(
 )
 BUFFERS_LOOP_RETURNS = PanelAttempt(ending_loop="process_buffers")
 RETRY_MESSAGE = "Next connection attempt in %s s"
+LOST_MESSAGE = "Connection to %s:%s was lost (%s)"
 
 
 def retry_delays(caplog) -> list[float]:
@@ -99,12 +101,13 @@ async def test_retry_delays(supervise, caplog, script, delays):
     await panel.wait_until_script_used_up()
     assert retry_delays(caplog) == delays
     # One connect() per scripted attempt, and one more that waits because the
-    # script is used up.
+    # script is used up. Each scripted attempt ends in one disconnect().
     assert panel.connect_calls == len(script) + 1
+    assert panel.disconnect_calls == len(script)
 
 
 @pytest.mark.parametrize(
-    ("attempt", "logged", "cancelled_loops", "disconnect_purge_flags"),
+    ("attempt", "logged", "cancelled_loops"),
     [
         param(
             REFUSED,
@@ -117,7 +120,6 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 (logging.DEBUG, "ConnectionRefusedError('no')", None),
             ],
             set(),
-            [],
             id="connect-refused",
         ),
         param(
@@ -130,7 +132,6 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 ),
             ],
             set(),
-            [True],
             id="connect-raises-unexpectedly",
         ),
         param(
@@ -143,7 +144,6 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"process_buffers"},
-            [True],
             id="requests-loop-raises",
         ),
         param(
@@ -156,58 +156,65 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"handle_requests"},
-            [True],
             id="buffers-loop-returns",
+        ),
+        param(
+            LOST_WHEN_READY,
+            [],
+            {"handle_requests", "process_buffers"},
+            id="connection-lost",
         ),
     ],
 )
-async def test_a_failure_is_logged_and_the_panel_reconnected(
-    supervise, caplog, attempt, logged, cancelled_loops, disconnect_purge_flags
+async def test_an_attempt_ends_in_a_disconnect_and_a_reconnect(
+    supervise, caplog, attempt, logged, cancelled_loops
 ):
     """A refused connection is expected, so it is logged without a traceback.
-    Any other failure is a bug, logged with its traceback."""
+    Any other failure is a bug, logged with its traceback. A lost connection is
+    logged by the panel that found it lost."""
     caplog.set_level(logging.DEBUG, logger="supervisors")
     panel = FakeSupervisedPanel(attempt)
     supervise(panel)
     await panel.wait_until_script_used_up()
     assert supervisor_failure_logs(caplog) == logged
     assert panel.cancelled_loops == cancelled_loops
-    # A connection that is still open is closed with disconnect(purge=True)
-    # before the next attempt.
-    assert panel.disconnect_purge_flags == disconnect_purge_flags
+    # The supervisor calls disconnect() after every attempt, which closes the
+    # connection if one is open, also a lost one.
+    assert panel.disconnect_calls == 1
     assert panel.connect_calls == 2
 
 
-async def test_a_lost_connection_cancels_the_loops(supervise):
-    panel = FakeSupervisedPanel(LOST_WHEN_READY)
-    supervise(panel)
-    await panel.wait_until_script_used_up()
-    assert panel.cancelled_loops == {"handle_requests", "process_buffers"}
-    # The panel closed the lost connection itself, so the supervisor did not
-    # call disconnect().
-    assert panel.disconnect_purge_flags == []
-
-
-async def test_cancelling_the_supervisor_cancels_the_loops(supervise):
-    panel = FakeSupervisedPanel(STAYS_CONNECTED)
+@pytest.mark.parametrize(
+    ("script", "wait", "cancelled_loops"),
+    [
+        param(
+            [STAYS_CONNECTED],
+            lambda panel: panel.wait_ready(),
+            {"handle_requests", "process_buffers"},
+            id="cancelled-while-connected",
+        ),
+        param(
+            [],
+            lambda panel: panel.wait_until_script_used_up(),
+            set(),
+            id="cancelled-while-connecting",
+        ),
+    ],
+)
+async def test_cancelling_the_supervisor_ends_it_with_a_disconnect(
+    supervise, script, wait, cancelled_loops
+):
+    """A cancelled connect() or loop ends the supervisor instead of counting as
+    a failed attempt, and the supervisor still calls disconnect()."""
+    panel = FakeSupervisedPanel(*script)
     supervisor = supervise(panel)
     async with asyncio.timeout(1):
-        await panel.wait_ready()
+        await wait(panel)
     supervisor.cancel()
     with pytest.raises(asyncio.CancelledError):
         await supervisor
-    assert panel.cancelled_loops == {"handle_requests", "process_buffers"}
-
-
-async def test_cancelling_the_supervisor_cancels_the_connect(supervise):
-    """A cancelled connect() ends the supervisor instead of counting as a
-    failed attempt."""
-    panel = FakeSupervisedPanel()
-    supervisor = supervise(panel)
-    await panel.wait_until_script_used_up()
-    supervisor.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await supervisor
+    assert panel.cancelled_loops == cancelled_loops
+    assert (panel.disconnect_calls, panel.connected) == (1, False)
 
 
 # ---------------------------------------------------------------------------
@@ -215,15 +222,81 @@ async def test_cancelling_the_supervisor_cancels_the_connect(supervise):
 # ---------------------------------------------------------------------------
 
 
-async def test_the_supervisor_reconnects_after_the_panel_hangs_up(
-    panel_server, panel_client, supervise
-):
-    panel_info_line = raw_panel_sent_line(panel_client.cmd_get_panel_info())
+def reply_with_the_session_start(panel_server, panel) -> None:
+    """Script panel_server to start the session when the panel asks for its
+    info, so the panel becomes ready on every connection."""
+    panel_info_line = raw_panel_sent_line(panel.cmd_get_panel_info())
     panel_server.script[panel_info_line] = RAW_PANEL_SESSION_START_LINES
+
+
+async def wait_until_ready(panel, monkeypatch) -> None:
+    await panel.wait_ready()
+
+
+async def wait_until_initialize_stalls(panel, monkeypatch) -> None:
+    """Make initialize() wait until it is cancelled, and wait until connect()
+    has made the connection and reached it. initialize() is replaced before
+    this first waits, so the supervisor started just before cannot reach the
+    real one."""
+    started = asyncio.Event()
+
+    async def stalled_initialize() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(panel, "initialize", stalled_initialize)
+    await started.wait()
+
+
+@pytest.mark.parametrize(
+    ("failing_sends", "hang_up"),
+    [
+        param(0, True, id="panel-hangs-up"),
+        param(1, False, id="send-fails"),
+        param(3, True, id="sends-fail-and-panel-hangs-up-at-once"),
+    ],
+)
+async def test_a_lost_connection_is_closed_once_and_reconnected(
+    panel_server, panel_client, supervise, monkeypatch, caplog, failing_sends, hang_up
+):
+    """However many sends and reads find the connection lost at once, the
+    panel reports it once and the supervisor closes it with one disconnect()
+    before it connects again."""
+    reply_with_the_session_start(panel_server, panel_client)
+    disconnect = AsyncMock(wraps=panel_client.disconnect)
+    monkeypatch.setattr(panel_client, "disconnect", disconnect)
     supervise(panel_client)
     async with asyncio.timeout(1):
         await panel_client.wait_ready()
-        panel_server.hang_up()
-        await panel_client.wait_disconnected()
+        monkeypatch.setattr(panel_client._writer, "drain", FailingDrain())
+        if hang_up:
+            panel_server.hang_up()
+        wakeup = panel_client.cmd_wakeup()
+        await asyncio.gather(*(panel_client.send(wakeup) for _ in range(failing_sends)))
+        await panel_client.wait_lost()
         await panel_client.wait_ready()
-    assert panel_server.clients == 2
+    assert (disconnect.await_count, panel_server.clients) == (1, 2)
+    assert [r.msg for r in caplog.records].count(LOST_MESSAGE) == 1
+
+
+@pytest.mark.parametrize(
+    "wait",
+    [
+        param(wait_until_ready, id="cancelled-while-ready"),
+        param(wait_until_initialize_stalls, id="cancelled-while-initializing"),
+    ],
+)
+async def test_cancelling_the_supervisor_closes_the_connection(
+    panel_server, panel_client, supervise, monkeypatch, wait
+):
+    """Also a connection made by a connect() that is cancelled before
+    initialize() ends."""
+    reply_with_the_session_start(panel_server, panel_client)
+    supervisor = supervise(panel_client)
+    async with asyncio.timeout(1):
+        await wait(panel_client, monkeypatch)
+    supervisor.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor
+    assert (panel_client.connected, panel_client._writer) == (False, None)
+    assert panel_client.info["model"] is None
