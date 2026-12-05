@@ -3,13 +3,14 @@
 import asyncio
 import logging
 import socket
+from functools import partial
 from unittest.mock import AsyncMock
 
 import pytest
 from pytest import param
 
 import raw_panel
-from fakes import RecordingHandler, RecordingPanel
+from fakes import FailingDrain, RecordingHandler, RecordingPanel
 from feeds import FEED_PANEL_MAP
 from helpers import (
     RAW_PANEL_EMPTY_TOPOLOGY_LINE,
@@ -242,16 +243,6 @@ async def test_handle_request_tracks_the_sleep_state(panel):
     assert panel.info["isSleeping"] is False
 
 
-class DisconnectingHandler:
-    """A handler that disconnects the panel, as a failed send does."""
-
-    def __init__(self, panel: raw_panel.RawPanel) -> None:
-        self.panel = panel
-
-    async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
-        await self.panel.disconnect(purge=True)
-
-
 # ---------------------------------------------------------------------------
 # Readiness: the session start is done on this connection
 # ---------------------------------------------------------------------------
@@ -371,11 +362,22 @@ async def test_wait_ready_waits_for_the_session_start(connected_panel):
     assert connected_panel.ready
 
 
-@pytest.mark.parametrize("purge", [False, True], ids=["keep-state", "purge-state"])
-async def test_disconnecting_clears_ready(connected_panel, purge):
+async def test_disconnecting_clears_ready(connected_panel, caplog):
     await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
-    await connected_panel.disconnect(purge=purge)
+    with caplog.at_level(logging.INFO, logger="raw_panel"):
+        await connected_panel.disconnect()
     assert (connected_panel.connected, connected_panel.ready) == (False, False)
+    host, port = connected_panel.host, connected_panel.port
+    assert f"Closing connection to {host}:{port}..." in caplog.messages
+    assert f"Cleaning up the lost connection to {host}:{port}" not in caplog.messages
+
+
+async def test_disconnecting_without_a_connection_does_nothing(panel, caplog):
+    """The supervisor disconnects after every attempt, also a refused one, so
+    there is no close to log then."""
+    with caplog.at_level(logging.DEBUG, logger="raw_panel"):
+        await panel.disconnect()
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(
@@ -387,9 +389,10 @@ async def test_disconnecting_clears_ready(connected_panel, purge):
     ],
 )
 async def test_a_new_connection_needs_its_own_session_start(connected_panel, lines):
-    """After a purge, only what the panel sends again counts."""
+    """disconnect() forgets what the panel reported, so only what it sends
+    again counts."""
     await handle_raw_panel_lines(connected_panel, *RAW_PANEL_SESSION_START_LINES)
-    await connected_panel.disconnect(purge=True)
+    await connected_panel.disconnect()
     connected_panel.connected = True
     await handle_raw_panel_lines(connected_panel, *lines)
     assert not connected_panel.ready
@@ -577,17 +580,6 @@ async def test_disconnecting_cancels_the_pending_report(
     )
 
 
-async def test_a_handler_may_disconnect_the_panel_from_the_report(
-    ready_panel, short_availability_report_settle_delay
-):
-    """A failed send disconnects from inside the handler, which must not cancel
-    the report task and leave the disconnect half done."""
-    ready_panel.add_change_handler(DisconnectingHandler(ready_panel))
-    await handle_raw_panel_lines(ready_panel, "map=1:1")
-    await wait_until_panel_hwcids_availability_reported(ready_panel)
-    assert (ready_panel.connected, ready_panel.info["model"]) == (False, None)
-
-
 async def test_a_failing_handler_is_logged_and_the_next_report_is_made(
     ready_panel, recorder, short_availability_report_settle_delay, caplog
 ):
@@ -733,30 +725,108 @@ async def test_send_and_receive_do_not_connect(
     assert len(panel_server.received) == connections * INIT_COMMANDS
 
 
-async def test_wait_disconnected_returns_at_once_without_a_connection(panel):
-    async with asyncio.timeout(1):
-        await panel.wait_disconnected()
+async def lose_on_receive_eof(panel_server, panel, monkeypatch) -> None:
+    """The panel hangs up, and receive() reads the end of the stream."""
+    panel_server.hang_up()
+    assert await panel.receive() is None
 
 
-async def test_wait_disconnected_waits_until_the_lost_connection_is_purged(
-    panel_server, panel_client
+async def lose_on_receive_error(
+    panel_server, panel, monkeypatch, *, error: BaseException
+) -> None:
+    monkeypatch.setattr(panel._reader, "readline", AsyncMock(side_effect=error))
+    assert await panel.receive() is None
+
+
+async def lose_on_send_error(
+    panel_server, panel, monkeypatch, *, error: BaseException
+) -> None:
+    monkeypatch.setattr(panel._writer, "drain", AsyncMock(side_effect=error))
+    await panel.send(panel.cmd_wakeup())
+
+
+@pytest.mark.parametrize(
+    ("lose", "cause"),
+    [
+        param(lose_on_receive_eof, "EOF", id="receive-eof"),
+        param(
+            partial(lose_on_receive_error, error=ConnectionResetError("lost")),
+            "ConnectionResetError on receive",
+            id="receive-error",
+        ),
+        param(
+            partial(lose_on_receive_error, error=TimeoutError()),
+            "TimeoutError on receive",
+            id="receive-timeout",
+        ),
+        param(
+            partial(lose_on_send_error, error=ConnectionResetError("lost")),
+            "ConnectionResetError on send",
+            id="send-error",
+        ),
+        param(
+            partial(lose_on_send_error, error=TimeoutError()),
+            "TimeoutError on send",
+            id="send-timeout",
+        ),
+    ],
+)
+async def test_a_lost_connection_is_reported_and_left_to_disconnect(
+    panel_server, panel_client, monkeypatch, caplog, lose, cause
 ):
-    """The wait ends only once what the panel reported is forgotten, so a new
-    connection does not start with it."""
-
-    async def model_once_disconnected() -> str | None:
-        await panel_client.wait_disconnected()
-        return panel_client.info["model"]
-
+    """send() and receive() only report the loss: the panel is not connected
+    or ready at once, and wait_lost() returns. The connection stays open, and
+    what the panel reported is kept, until disconnect() closes and forgets
+    it. The loss is one warning that includes the cause, and disconnect()
+    logs that it is cleaning up the lost connection."""
+    host, port = panel_client.host, panel_client.port
     await panel_client.connect()
-    await handle_raw_panel_lines(panel_client, RAW_PANEL_MODEL_LINE)
-    waiting = asyncio.create_task(model_once_disconnected())
+    await handle_raw_panel_lines(panel_client, *RAW_PANEL_SESSION_START_LINES)
+    assert panel_client.ready
+    waiting = asyncio.create_task(panel_client.wait_lost())
     await asyncio.sleep(0)
     assert not waiting.done()
-    panel_server.hang_up()
-    assert await panel_client.receive() is None
+    with caplog.at_level(logging.DEBUG, logger="raw_panel"):
+        await lose(panel_server, panel_client, monkeypatch)
+        async with asyncio.timeout(1):
+            await waiting
+        assert (panel_client.connected, panel_client.ready) == (False, False)
+        assert panel_client._writer is not None
+        assert panel_client.info["model"] is not None
+        await panel_client.disconnect()
+    assert (panel_client._writer, panel_client.info["model"]) == (None, None)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Connection to {host}:{port} was lost ({cause})"]
+    assert f"Cleaning up the lost connection to {host}:{port}" in caplog.messages
+    assert f"Closing connection to {host}:{port}..." not in caplog.messages
+    assert f"Connection to {host}:{port} is closed" in caplog.messages
+    assert "Panel info was purged" in caplog.messages
+
+
+async def test_a_new_connection_is_not_lost_by_a_late_report(
+    panel_server, panel_client, monkeypatch, caplog
+):
+    """A new connection starts without the loss of the last one, and a send
+    that fails on the closed connection afterwards does not report the new
+    one lost."""
+    await panel_client.connect()
+    failing_drain = FailingDrain(released=False)
+    monkeypatch.setattr(panel_client._writer, "drain", failing_drain)
+    sending = asyncio.create_task(panel_client.send(panel_client.cmd_wakeup()))
     async with asyncio.timeout(1):
-        assert await waiting is None
+        await failing_drain.started.wait()
+    await lose_on_receive_eof(panel_server, panel_client, monkeypatch)
+    await panel_client.disconnect()
+    await panel_client.connect()
+    caplog.clear()
+    failing_drain.release.set()
+    async with asyncio.timeout(1):
+        await sending
+    assert panel_client.connected
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.01):
+            await panel_client.wait_lost()
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 async def test_scripted_replies_update_the_panel_info(panel_server, panel_client):
@@ -790,7 +860,7 @@ async def test_handle_requests_keeps_running_after_the_connection_is_lost(
     task = asyncio.create_task(panel_client.handle_requests())
     panel_server.hang_up()
     async with asyncio.timeout(1):
-        await panel_client.wait_disconnected()
+        await panel_client.wait_lost()
     await asyncio.sleep(0.01)
     assert not task.done()
     task.cancel()

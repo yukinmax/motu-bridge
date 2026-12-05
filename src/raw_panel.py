@@ -75,8 +75,6 @@ class RawPanel:
         self.host = str(host)
         self.port = int(port)
         self.connected = False
-        self._connection_in_progress = False
-        self._disconnect_in_progress = False
         self._stopped = False
         self._reader = None
         self._writer = None
@@ -105,9 +103,9 @@ class RawPanel:
         self._panel_map = {}
         self._panel_topology = {"svgbase": None, "HWC": None}
         self._ready_event = asyncio.Event()
-        # Set while the panel is not connected and no disconnect is under way.
-        self._disconnected_event = asyncio.Event()
-        self._disconnected_event.set()
+        # Set once send() or receive() finds the connection lost, until the
+        # next connection is made.
+        self._lost_event = asyncio.Event()
         self.panel_brightness_leds = panel_brightness_leds
         self.panel_brightness_oleds = panel_brightness_oleds
         self.panel_dimmed_gain = panel_dimmed_gain
@@ -145,8 +143,8 @@ class RawPanel:
     def ready(self) -> bool:
         """Whether the session start is done on this connection: the panel has
         sent its model, its topology and a map entry for every component in the
-        topology. Only a disconnect clears it, so the panel's sleep state and
-        later map or topology updates do not."""
+        topology. Only a lost connection or a disconnect clears it, so the
+        panel's sleep state and later map or topology updates do not."""
         return self._ready_event.is_set()
 
     @property
@@ -166,11 +164,10 @@ class RawPanel:
         """Wait until the panel is ready."""
         await self._ready_event.wait()
 
-    async def wait_disconnected(self) -> None:
-        """Wait until the panel is disconnected: at once while it is not
-        connected, otherwise until disconnect() has closed the connection and,
-        when asked to, forgotten what the panel reported on it."""
-        await self._disconnected_event.wait()
+    async def wait_lost(self) -> None:
+        """Wait until send() or receive() finds the connection lost. The
+        connection is left open for the caller to close with disconnect()."""
+        await self._lost_event.wait()
 
     def _session_started(self) -> bool:
         topology = self._panel_topology["HWC"]
@@ -291,11 +288,10 @@ class RawPanel:
                 self._availability_report_task = None
 
     def _cancel_availability_report(self) -> None:
-        """Drop the ids that are not reported yet. A handler may disconnect from
-        the report task itself, which then must not cancel itself."""
+        """Drop the ids that are not reported yet."""
         self._availability_report_hwcids.clear()
         task, self._availability_report_task = self._availability_report_task, None
-        if task is not None and task is not asyncio.current_task():
+        if task is not None:
             task.cancel()
 
     def _update_panel_topology_svgbase(self, value: str) -> None:
@@ -363,29 +359,22 @@ class RawPanel:
 
     async def connect(self) -> None:
         """Make one connection attempt and initialize the panel. Raises OSError
-        (including ConnectionError and TimeoutError) when the attempt fails."""
+        (including ConnectionError and TimeoutError) when the attempt fails.
+
+        Only one caller connects and disconnects (supervisors.PanelSupervisor),
+        and it closes the previous connection with disconnect() first."""
         if self._stopped:
             logger.info("Shutdown is in progress, connect aborted")
             return
-        if self._disconnect_in_progress:
-            logger.info("Disconnect is in progress, connect aborted")
-            return
-        if self._connection_in_progress:
-            logger.info("Another connection is in progress, connect aborted")
-            return
-        self._connection_in_progress = True
         logger.info("Connecting to %s:%s...", self.host, self.port)
-        try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port),
-                timeout=self.connect_timeout,
-            )
-            self._configure_socket(self._writer)
-            self.connected = True
-            self._disconnected_event.clear()
-            logger.info("Connected to %s:%s", self.host, self.port)
-        finally:
-            self._connection_in_progress = False
+        self._reader, self._writer = await asyncio.wait_for(
+            asyncio.open_connection(self.host, self.port),
+            timeout=self.connect_timeout,
+        )
+        self._configure_socket(self._writer)
+        self.connected = True
+        self._lost_event.clear()
+        logger.info("Connected to %s:%s", self.host, self.port)
         if not self._stopped:
             await self.initialize()
 
@@ -412,16 +401,18 @@ class RawPanel:
         await asyncio.sleep(0)
         logger.info("Raw Panel %s is initialized", self.host)
 
-    async def disconnect(self, *, purge: bool = False) -> None:
-        if self._disconnect_in_progress:
-            logger.info("Another disconnect is in progress, disconnect aborted")
+    async def disconnect(self) -> None:
+        """Close the connection, also one that send() or receive() found lost,
+        and forget what the panel reported on it, so the next connection does
+        not start with it. Does nothing when no connection is open."""
+        if not self.connected and self._writer is None:
             return
-        if self._connection_in_progress:
-            logger.info("Connect is in progress, disconnect aborted")
-            return
-
-        self._disconnect_in_progress = True
-        logger.info("Closing connection to %s:%s...", self.host, self.port)
+        if self._lost_event.is_set():
+            logger.info(
+                "Cleaning up the lost connection to %s:%s", self.host, self.port
+            )
+        else:
+            logger.info("Closing connection to %s:%s...", self.host, self.port)
 
         writer = self._writer
         self._reader = None
@@ -430,48 +421,47 @@ class RawPanel:
         self._refresh_ready()
         self._cancel_availability_report()
 
-        try:
-            if writer is not None:
-                try:
-                    writer.close()
-                    await asyncio.wait_for(writer.wait_closed(), timeout=_CLOSE_TIMEOUT)
-                except OSError as e:
-                    logger.warning(
-                        "Can't close the connection gracefully (%s); "
-                        "aborting transport",
-                        type(e).__name__,
-                    )
-                    logger.debug("%r", e)
-                    transport = writer.transport
-                    if transport is not None and not transport.is_closing():
-                        transport.abort()
-            logger.info("Connection to %s:%s is closed", self.host, self.port)
-            if purge:
-                self._purge_panel_state()
-        finally:
-            self._disconnect_in_progress = False
-            self._disconnected_event.set()
+        if writer is not None:
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), timeout=_CLOSE_TIMEOUT)
+            except OSError as e:
+                logger.warning(
+                    "Can't close the connection gracefully (%s); aborting transport",
+                    type(e).__name__,
+                )
+                logger.debug("%r", e)
+                transport = writer.transport
+                if transport is not None and not transport.is_closing():
+                    transport.abort()
+        logger.info("Connection to %s:%s is closed", self.host, self.port)
+        self._purge_panel_state()
 
     def _purge_panel_state(self) -> None:
-        """Forget what the panel reported on the connection that was lost."""
+        """Forget what the panel reported on the connection that is closed."""
         for key in self.info:
             self.info[key] = None
         self._panel_map.clear()
         self._panel_topology.update(svgbase=None, HWC=None)
         logger.info("Panel info was purged")
 
-    async def handle_lost_connection(self) -> None:
-        logger.warning("Connection to %s:%s was lost", self.host, self.port)
-        if self._stopped:
-            logger.info("Shutdown is in progress, not handling lost connection")
+    def _connection_lost(
+        self, stream: asyncio.StreamReader | asyncio.StreamWriter, reason: str
+    ) -> None:
+        """Report that send() or receive() found the connection lost on stream:
+        wake wait_lost() and mark the panel not connected and not ready at once.
+        The connection stays open until disconnect() closes it. Logs one warning
+        with reason, such as "EOF" or "ConnectionResetError on send". A loss
+        found again, or on a connection that disconnect() has already closed, is
+        ignored and not logged."""
+        if self._lost_event.is_set() or stream not in (self._reader, self._writer):
             return
-        if self._disconnect_in_progress:
-            logger.info("Disconnect is in progress, not handling lost connection")
-            return
-        if self._connection_in_progress:
-            logger.info("Connect is in progress, not handling lost connection")
-            return
-        await self.disconnect(purge=True)
+        logger.warning(
+            "Connection to %s:%s was lost (%s)", self.host, self.port, reason
+        )
+        self._lost_event.set()
+        self.connected = False
+        self._refresh_ready()
 
     async def wakeup(self, *, force: bool = False) -> None:
         """Send wakeup message.
@@ -577,53 +567,47 @@ class RawPanel:
         return [{"States": states}]
 
     async def send(self, message: dict | list) -> None:
-        """Write a message to the panel. While the panel is not connected the
-        message is dropped: the feedback is re-sent for the controls that appear
-        in the map once it is connected again."""
-        if self._stopped or not self.connected or self._writer is None:
+        """Write a message to the panel. While the panel is not connected, which
+        includes a connection found lost, the message is dropped: the feedback
+        is re-sent for the controls that appear in the map once it is connected
+        again. A failed write reports the connection lost."""
+        writer = self._writer
+        if self._stopped or not self.connected or writer is None:
             return
 
         payload = json.dumps(message, separators=(",", ":"))
         logger.debug("%s", payload)
         try:
-            self._writer.write(f"{payload}\n".encode("ascii"))
-            await asyncio.wait_for(self._writer.drain(), timeout=self.send_timeout)
-            transport = self._writer.transport
+            writer.write(f"{payload}\n".encode("ascii"))
+            await asyncio.wait_for(writer.drain(), timeout=self.send_timeout)
             logger.debug(
                 "write_buf=%s closing=%s",
-                transport.get_write_buffer_size(),
-                self._writer.is_closing(),
+                writer.transport.get_write_buffer_size(),
+                writer.is_closing(),
             )
         except OSError as e:
-            logger.warning(
-                "Message was not delivered: %s (%s)",
-                payload,
-                type(e).__name__,
-            )
+            logger.debug("Message was not delivered: %s", payload)
             logger.debug("%r", e)
-            await self.handle_lost_connection()
+            self._connection_lost(writer, f"{type(e).__name__} on send")
 
     async def receive(self) -> str | None:
         """Read one line from the panel. None means there is nothing to handle:
         the panel is not connected, the connection was lost, or the line could
-        not be decoded."""
-        if self._stopped or not self.connected or self._reader is None:
+        not be decoded. A failed read or the end of the stream reports the
+        connection lost."""
+        reader = self._reader
+        if self._stopped or not self.connected or reader is None:
             return None
         try:
-            raw_record = await self._reader.readline()
+            raw_record = await reader.readline()
         except OSError as e:
-            logger.warning(
-                "Panel read failed/timed out (%s)",
-                type(e).__name__,
-            )
             logger.debug("%r", e)
-            await self.handle_lost_connection()
+            self._connection_lost(reader, f"{type(e).__name__} on receive")
             return None
 
         # Clean peer close or half-close
         if not raw_record:
-            logger.warning("Panel connection closed (EOF)")
-            await self.handle_lost_connection()
+            self._connection_lost(reader, "EOF")
             return None
 
         try:

@@ -60,12 +60,14 @@ async def test_shutdown_stops_the_loops_at_once(idle_app):
 
 
 async def test_the_panel_is_left_to_the_supervisor(idle_app, monkeypatch):
-    """Startup does not wait for the panel to connect, and run_loops starts the
-    supervisor, which runs the panel loops, instead of running them itself."""
+    """Startup does not wait for the panel to connect. run_loops starts the
+    supervisor, which connects the panel, runs its loops and disconnects it, and
+    neither startup, run_loops nor shutdown does any of that itself."""
     supervisor_run = AsyncMock(side_effect=idle)
     monkeypatch.setattr(api.panel_supervisor, "run", supervisor_run)
     panel_calls = {
-        name: AsyncMock() for name in ("connect", "handle_requests", "process_buffers")
+        name: AsyncMock()
+        for name in ("connect", "handle_requests", "process_buffers", "disconnect")
     }
     for name, call in panel_calls.items():
         monkeypatch.setattr(api.skaarhoj_panel, name, call)

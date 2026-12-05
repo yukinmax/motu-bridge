@@ -18,11 +18,11 @@ class SupervisedPanel(Protocol):
 
     async def connect(self) -> None: ...
 
-    async def disconnect(self, *, purge: bool = False) -> None: ...
+    async def disconnect(self) -> None: ...
 
     async def wait_ready(self) -> None: ...
 
-    async def wait_disconnected(self) -> None: ...
+    async def wait_lost(self) -> None: ...
 
     async def handle_requests(self) -> None: ...
 
@@ -31,7 +31,10 @@ class SupervisedPanel(Protocol):
 
 class PanelSupervisor:
     """Connects the panel, runs its loops while it is connected, and connects it
-    again after the connection is lost, until run() is cancelled.
+    again after the connection is lost, until run() is cancelled. It is the
+    only caller of the panel's connect() and disconnect(), and it closes every
+    connection, also a lost one or one cut short by cancellation, before it
+    connects again or ends.
 
     A failed attempt is retried after min_retry_interval, and the wait doubles
     with each further failure up to max_retry_interval. It starts over once a
@@ -55,7 +58,11 @@ class PanelSupervisor:
         """Keep the panel connected until cancelled."""
         retry_interval = self._min_retry_interval
         while True:
-            if await self._connect() and await self._serve():
+            try:
+                became_ready = await self._connect() and await self._serve()
+            finally:
+                await self._panel.disconnect()
+            if became_ready:
                 retry_interval = self._min_retry_interval
                 continue
             logger.info("Next connection attempt in %s s", retry_interval)
@@ -63,7 +70,8 @@ class PanelSupervisor:
             retry_interval = min(retry_interval * 2, self._max_retry_interval)
 
     async def _connect(self) -> bool:
-        """Make one connection attempt. Returns whether the panel is connected."""
+        """Make one connection attempt. Returns whether the panel is connected
+        after it; an attempt that raised counts as failed."""
         try:
             await self._panel.connect()
         except OSError as e:  # includes ConnectionError and TimeoutError
@@ -74,24 +82,23 @@ class PanelSupervisor:
                 type(e).__name__,
             )
             logger.debug("%r", e)
-            await self._close()
+            return False
         except Exception:
             logger.exception(
                 "Connecting to %s:%s failed unexpectedly",
                 self._panel.host,
                 self._panel.port,
             )
-            await self._close()
+            return False
         return self._panel.connected
 
     async def _serve(self) -> bool:
-        """Run the panel loops until the connection is lost or a loop ends, and
-        close the connection if it is still open. Returns whether the panel
-        became ready on this connection."""
+        """Run the panel loops until the connection is lost or a loop ends.
+        Returns whether the panel became ready on this connection."""
         # The watchers start first, so they see the panel become ready even if
         # the connection is lost in the same turn of the event loop.
         ready = asyncio.create_task(self._panel.wait_ready())
-        lost = asyncio.create_task(self._panel.wait_disconnected())
+        lost = asyncio.create_task(self._panel.wait_lost())
         loops = [
             asyncio.create_task(self._panel.handle_requests(), name="panel requests"),
             asyncio.create_task(self._panel.process_buffers(), name="panel buffers"),
@@ -111,11 +118,4 @@ class PanelSupervisor:
                     loop.get_name(),
                     exc_info=loop.exception(),
                 )
-        await self._close()
         return became_ready
-
-    async def _close(self) -> None:
-        """Close a connection that is still open and forget what the panel
-        reported on it."""
-        if self._panel.connected:
-            await self._panel.disconnect(purge=True)
