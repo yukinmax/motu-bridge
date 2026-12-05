@@ -59,9 +59,10 @@ meters_idle_interval = 0.2
 # --- Panel connection --------------------------------------------------------
 
 # The panel is connected in the background and reconnected forever whenever the
-# connection is down. Seconds to wait after the first failed attempt; each
-# further failure doubles the wait, up to the max interval, which must be at
-# least the first wait. Also: seconds to wait for each attempt (0 = no timeout).
+# connection is down. Seconds to wait after the first failed attempt (at least
+# 1); each further failure doubles the wait, up to the max interval, which must
+# be at least the first wait. Also: seconds to wait for each attempt (0 = no
+# timeout).
 panel_connect_retry_min_interval = 10
 panel_connect_retry_max_interval = 60
 panel_connect_timeout = 10

@@ -1,4 +1,4 @@
-"""The panel supervisor, and later the MOTU supervisor."""
+"""The panel supervisor."""
 
 from __future__ import annotations
 
@@ -37,10 +37,11 @@ class PanelSupervisor:
     connects again or ends.
 
     A failed attempt is retried after min_retry_interval, and the wait doubles
-    with each further failure up to max_retry_interval. It starts over once a
-    connection has become ready, so a panel that accepts the connection and
-    closes it at once keeps backing off, while a connection lost after it was
-    ready is retried at once.
+    with each further failure up to max_retry_interval. It starts over when a
+    connection that had become ready is lost, and that connection is retried at
+    once. A connection that is lost before it is ready, or that ends because a
+    panel loop ended unexpectedly, counts as a failed attempt, so a panel that
+    accepts the connection and closes it at once keeps backing off.
     """
 
     def __init__(
@@ -59,10 +60,10 @@ class PanelSupervisor:
         retry_interval = self._min_retry_interval
         while True:
             try:
-                became_ready = await self._connect() and await self._serve()
+                lost_when_ready = await self._connect() and await self._serve()
             finally:
                 await self._panel.disconnect()
-            if became_ready:
+            if lost_when_ready:
                 retry_interval = self._min_retry_interval
                 continue
             logger.info("Next connection attempt in %s s", retry_interval)
@@ -94,7 +95,8 @@ class PanelSupervisor:
 
     async def _serve(self) -> bool:
         """Run the panel loops until the connection is lost or a loop ends.
-        Returns whether the panel became ready on this connection."""
+        Returns whether the panel became ready on this connection and the
+        connection was then lost, not a loop that ended."""
         # The watchers start first, so they see the panel become ready even if
         # the connection is lost in the same turn of the event loop.
         ready = asyncio.create_task(self._panel.wait_ready())
@@ -106,7 +108,7 @@ class PanelSupervisor:
         tasks = [ready, lost, *loops]
         try:
             await asyncio.wait([lost, *loops], return_when=asyncio.FIRST_COMPLETED)
-            became_ready = ready.done()
+            lost_when_ready = ready.done() and lost.done()
         finally:
             for task in tasks:
                 task.cancel()
@@ -118,4 +120,4 @@ class PanelSupervisor:
                     loop.get_name(),
                     exc_info=loop.exception(),
                 )
-        return became_ready
+        return lost_when_ready

@@ -76,8 +76,9 @@ class RecordingPanel(raw_panel.RawPanel):
         super().__init__(**settings)
         self.sent: list = []
 
-    async def send(self, message) -> None:
+    async def send(self, message) -> bool:
         self.sent.append(message)
+        return True
 
 
 class PanelServer:

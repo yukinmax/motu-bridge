@@ -57,7 +57,8 @@ class Settings(BaseSettings):
     meters_idle_interval: Interval = 0.2
 
     # Panel connection
-    panel_connect_retry_min_interval: Interval = 10
+    # At least 1 s: the wait doubles, so 0 would never back off.
+    panel_connect_retry_min_interval: Annotated[float, Field(ge=1)] = 10
     panel_connect_retry_max_interval: Interval = 60
     panel_connect_timeout: Timeout = 10
     panel_send_timeout: Timeout = 1

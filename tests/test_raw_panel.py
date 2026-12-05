@@ -28,6 +28,9 @@ from helpers import (
 )
 
 INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
+# One more than asyncio's default stream limit, which receive() reads under.
+OVERSIZED_LINE_LENGTH = 2**16 + 1
+OVERSIZED_LINE_MESSAGE = "Dropped a panel line over the stream limit"
 
 
 class FailingRecordingHandler(RecordingHandler):
@@ -391,6 +394,15 @@ async def test_disconnecting_clears_ready(connected_panel, caplog):
     assert f"Cleaning up the lost connection to {host}:{port}" not in caplog.messages
 
 
+async def test_disconnecting_drops_the_buffered_changes(connected_panel):
+    """A change the panel sent on the closed connection is not written to the
+    MOTU after the next one."""
+    await connected_panel.handle_request("HWC#13=Abs:500")
+    assert connected_panel._hw_change_buffer
+    await connected_panel.disconnect()
+    assert connected_panel._hw_change_buffer == {}
+
+
 async def test_disconnecting_without_a_connection_does_nothing(panel, caplog):
     """The supervisor disconnects after every attempt, also a refused one, so
     there is no close to log then."""
@@ -682,6 +694,19 @@ async def test_wakeup_is_throttled(panel):
     assert panel.sent == [panel.cmd_wakeup()] * 2
 
 
+@pytest.mark.parametrize(
+    "panel", [{"wakeup_min_interval": 1}], indirect=True, ids=["interval"]
+)
+async def test_a_wakeup_that_was_not_sent_does_not_throttle_the_next(
+    panel, monkeypatch
+):
+    send = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(panel, "send", send)
+    for _ in range(3):
+        await panel.wakeup()
+    assert send.await_count == 2
+
+
 # ---------------------------------------------------------------------------
 # Connection: a RawPanel client and a PanelServer
 # ---------------------------------------------------------------------------
@@ -705,27 +730,50 @@ async def test_connect_initializes_and_receives(panel_server, panel_client):
 
 
 @pytest.mark.parametrize(
-    "use",
+    ("use", "result"),
     [
-        param(lambda panel: panel.receive(), id="receive"),
-        param(lambda panel: panel.send(panel.cmd_wakeup()), id="send"),
+        param(lambda panel: panel.receive(), None, id="receive"),
+        param(lambda panel: panel.send(panel.cmd_wakeup()), False, id="send"),
     ],
 )
 @pytest.mark.parametrize("connections", [0, 1], ids=["never-connected", "lost"])
 async def test_send_and_receive_do_not_connect(
-    panel_server, panel_client, use, connections
+    panel_server, panel_client, use, result, connections
 ):
     """While the panel is not connected, receive() returns None and send()
-    drops the message. Connecting is left to the supervisor."""
+    drops the message and returns False. Connecting is left to the
+    supervisor."""
     if connections:
         await panel_client.connect()
         await panel_server.wait_for_lines(INIT_COMMANDS)
         panel_server.hang_up()
         assert await panel_client.receive() is None
-    assert await use(panel_client) is None
+    assert await use(panel_client) is result
     assert not panel_client.connected
     assert panel_server.clients == connections
     assert len(panel_server.received) == connections * INIT_COMMANDS
+
+
+async def test_send_writes_the_message_to_the_panel(panel_server, panel_client):
+    await panel_client.connect()
+    wakeup = panel_client.cmd_wakeup()
+    assert await panel_client.send(wakeup) is True
+    await panel_server.wait_for_lines(INIT_COMMANDS + 1)
+    assert panel_server.received[-1] == raw_panel_sent_line(wakeup)
+
+
+async def test_a_line_over_the_stream_limit_is_dropped(panel_client, caplog):
+    """The line is logged and dropped, the connection stays up, and the next
+    line is read."""
+    await panel_client.connect()
+    panel_client._reader.feed_data(
+        b"x" * OVERSIZED_LINE_LENGTH + b"\r\n_model=SK_WAVEBOARD\r\n"
+    )
+    with caplog.at_level(logging.WARNING, logger="raw_panel"):
+        assert await panel_client.receive() is None
+        assert panel_client.connected
+        assert await panel_client.receive() == "_model=SK_WAVEBOARD"
+    assert [r.msg for r in caplog.records] == [OVERSIZED_LINE_MESSAGE]
 
 
 async def lose_on_receive_eof(panel_server, panel, monkeypatch) -> None:
@@ -745,7 +793,7 @@ async def lose_on_send_error(
     panel_server, panel, monkeypatch, *, error: BaseException
 ) -> None:
     monkeypatch.setattr(panel._writer, "drain", AsyncMock(side_effect=error))
-    await panel.send(panel.cmd_wakeup())
+    assert await panel.send(panel.cmd_wakeup()) is False
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,6 +26,7 @@ REQUESTS_LOOP_RAISES = PanelAttempt(
     ending_loop="handle_requests",
     loop_error=RuntimeError("boom"),
 )
+REQUESTS_LOOP_RAISES_WHEN_READY = replace(REQUESTS_LOOP_RAISES, ready=True)
 BUFFERS_LOOP_RETURNS = PanelAttempt(ending_loop="process_buffers")
 RETRY_MESSAGE = "Next connection attempt in %s s"
 LOST_MESSAGE = "Connection to %s:%s was lost (%s)"
@@ -78,6 +80,15 @@ def supervisor_failure_logs(
                 SUPERVISOR_MIN_RETRY_INTERVAL,
             ],
             id="a-ready-connection-starts-the-delay-over",
+        ),
+        param(
+            [REQUESTS_LOOP_RAISES_WHEN_READY] * 3,
+            [
+                SUPERVISOR_MIN_RETRY_INTERVAL,
+                2 * SUPERVISOR_MIN_RETRY_INTERVAL,
+                SUPERVISOR_MAX_RETRY_INTERVAL,
+            ],
+            id="a-loop-ending-when-ready-keeps-backing-off",
         ),
         param(
             [REFUSED, LOST_BEFORE_READY, LOST_BEFORE_READY],

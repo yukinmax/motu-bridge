@@ -83,7 +83,7 @@ The application is wired together in `src/api.py`. At startup it opens the share
 │   ├── mappings.py                HWC to MOTU path control table and MOTU path to panel feedback table
 │   ├── motu.py                    Async HTTP client, MOTU datastore and meters long-polling
 │   ├── raw_panel.py               SKAARHOJ RAW panel TCP client and message builders
-│   ├── supervisors.py             Panel supervisor, and later the MOTU supervisor
+│   ├── supervisors.py             Panel supervisor
 │   ├── settings.py                Layered settings (environment, TOML file, defaults)
 │   └── hypercorn_config.py        Hypercorn settings (bind address, log level, startup timeout, log propagation)
 └── tests/                         pytest suite, with a trimmed MOTU datastore as its fixture
@@ -140,13 +140,13 @@ Conventions used by the settings:
 
 | Environment variable | TOML key | Default | Description |
 | --- | --- | --- | --- |
-| `MOTU_BRIDGE_PANEL_CONNECT_RETRY_MIN_INTERVAL` | `panel_connect_retry_min_interval` | `10` | Seconds to wait after the first failed connection attempt. Each further failure doubles the wait, up to `panel_connect_retry_max_interval`. |
+| `MOTU_BRIDGE_PANEL_CONNECT_RETRY_MIN_INTERVAL` | `panel_connect_retry_min_interval` | `10` | Seconds to wait after the first failed connection attempt, at least `1`. Each further failure doubles the wait, up to `panel_connect_retry_max_interval`. |
 | `MOTU_BRIDGE_PANEL_CONNECT_RETRY_MAX_INTERVAL` | `panel_connect_retry_max_interval` | `60` | Longest wait in seconds between connection attempts. Must be at least `panel_connect_retry_min_interval`. |
 | `MOTU_BRIDGE_PANEL_CONNECT_TIMEOUT` | `panel_connect_timeout` | `10` | Seconds to wait for each connection attempt. `0` waits indefinitely. |
 | `MOTU_BRIDGE_PANEL_SEND_TIMEOUT` | `panel_send_timeout` | `1` | Seconds to wait for a message to be written to the panel. `0` waits indefinitely. |
 | `MOTU_BRIDGE_PANEL_WAKEUP_MIN_INTERVAL` | `panel_wakeup_min_interval` | `10` | Minimum seconds between wake-up commands sent to the panel |
 
-The application connects to the panel in the background and reconnects whenever the connection is down, with no retry limit, so a panel that is switched on later is picked up without a restart. Startup does not wait for the panel. The wait between attempts starts over once the panel has become ready on a connection, and a connection lost after that is retried at once.
+The application connects to the panel in the background and reconnects whenever the connection is down, with no retry limit, so a panel that is switched on later is picked up without a restart. Startup does not wait for the panel. The wait between attempts starts over when a connection that was ready is lost, and that connection is retried at once. A connection lost before it is ready, or one that ends because a panel loop failed, counts as a failed attempt and keeps backing off.
 
 ### Panel behavior
 
