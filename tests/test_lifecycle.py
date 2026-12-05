@@ -14,7 +14,7 @@ LOOPS = (
     (api.motu_ms, "poll"),
 )
 # What run_loops stops, besides cancelling the loops.
-STOPPABLE = (api.skaarhoj_panel, api.motu_ds, api.motu_ms)
+STOPPABLE = (api.motu_ds, api.motu_ms)
 # Quart's shutdown timeout for these tests. A shutdown that waits for the loops
 # takes this long, and one that stops them takes a fraction of it.
 SHUTDOWN_TIMEOUT = 2

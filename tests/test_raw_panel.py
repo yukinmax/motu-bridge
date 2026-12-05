@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import socket
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from unittest.mock import AsyncMock
 
@@ -50,13 +50,14 @@ def map_change(*hwcids: int) -> tuple[dict, str, None]:
 
 @asynccontextmanager
 async def running_panel_process_buffers(panel: raw_panel.RawPanel):
-    """Start process_buffers() and stop the panel when the block ends."""
+    """Start process_buffers() and cancel it when the block ends."""
     task = asyncio.create_task(panel.process_buffers())
     try:
         yield
     finally:
-        panel.stop()
-        await task
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 # ---------------------------------------------------------------------------
