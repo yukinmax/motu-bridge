@@ -7,9 +7,9 @@ from typing import Any
 
 import motu
 import raw_panel
+from helpers import WAIT_TIMEOUT
 
 ACCEPTED = motu._HttpResult(204, "No Content")
-_WAIT_TIMEOUT = 1  # seconds a fake waits for the code under test
 
 
 class FakeStore:
@@ -135,7 +135,7 @@ class PanelServer:
 
     async def wait_for_lines(self, count: int) -> None:
         """Wait until the client has sent count lines in total."""
-        async with asyncio.timeout(_WAIT_TIMEOUT):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             while len(self.received) < count:
                 self._line.clear()
                 await self._line.wait()
@@ -258,5 +258,5 @@ class FakeSupervisedPanel:
 
     async def wait_until_script_used_up(self) -> None:
         """Wait until every attempt in the script has been made."""
-        async with asyncio.timeout(_WAIT_TIMEOUT):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await self._script_used_up.wait()

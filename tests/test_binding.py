@@ -60,6 +60,31 @@ FULL_SCALE_METERS_DATA = {
     for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
 }
 
+FEEDBACK = {
+    SEND_PATH: {
+        "fader": {"hwcid": FADER_HWC, "mode": {"state": 4}},
+        "display": {"hwcid": DISPLAY_HWC, "text": {"title": "Mic"}},
+    },
+    MUTE_PATH: {"button": {"hwcid": MUTE_BUTTON_HWC, "mode": {"state": (4, 0)}}},
+    OVERRIDE_PATH: {
+        "button": {
+            "hwcid": OVERRIDE_BUTTON_HWC,
+            "value": binding.OVERRIDE_BASE,
+            "mode": {"state": (4, 0)},
+        }
+    },
+}
+CONTROLS = {
+    FADER_HWC: {"path": SEND_PATH},
+    TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
+    LOUD_TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": 20},
+    MUTE_BUTTON_HWC: {"path": MUTE_PATH},
+    SOLO_BUTTON_HWC: {"path": SOLO_PATH},
+    OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 0},
+    OTHER_OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 1},
+}
+
+
 # ---------------------------------------------------------------------------
 # Tapers
 # ---------------------------------------------------------------------------
@@ -157,31 +182,6 @@ def test_control_map_from_raw():
 # ---------------------------------------------------------------------------
 # Panel ↔ MOTU
 # ---------------------------------------------------------------------------
-
-
-FEEDBACK = {
-    SEND_PATH: {
-        "fader": {"hwcid": FADER_HWC, "mode": {"state": 4}},
-        "display": {"hwcid": DISPLAY_HWC, "text": {"title": "Mic"}},
-    },
-    MUTE_PATH: {"button": {"hwcid": MUTE_BUTTON_HWC, "mode": {"state": (4, 0)}}},
-    OVERRIDE_PATH: {
-        "button": {
-            "hwcid": OVERRIDE_BUTTON_HWC,
-            "value": binding.OVERRIDE_BASE,
-            "mode": {"state": (4, 0)},
-        }
-    },
-}
-CONTROLS = {
-    FADER_HWC: {"path": SEND_PATH},
-    TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
-    LOUD_TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": 20},
-    MUTE_BUTTON_HWC: {"path": MUTE_PATH},
-    SOLO_BUTTON_HWC: {"path": SOLO_PATH},
-    OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 0},
-    OTHER_OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 1},
-}
 
 
 def _panel_controller(

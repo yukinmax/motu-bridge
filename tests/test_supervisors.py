@@ -12,6 +12,7 @@ from helpers import (
     RAW_PANEL_SESSION_START_LINES,
     SUPERVISOR_MAX_RETRY_INTERVAL,
     SUPERVISOR_MIN_RETRY_INTERVAL,
+    WAIT_TIMEOUT,
     raw_panel_sent_line,
 )
 
@@ -208,7 +209,7 @@ async def test_cancelling_the_supervisor_ends_it_with_a_disconnect(
     a failed attempt, and the supervisor still calls disconnect()."""
     panel = FakeSupervisedPanel(*script)
     supervisor = supervise(panel)
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await wait(panel)
     supervisor.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -266,7 +267,7 @@ async def test_a_lost_connection_is_closed_once_and_reconnected(
     disconnect = AsyncMock(wraps=panel_client.disconnect)
     monkeypatch.setattr(panel_client, "disconnect", disconnect)
     supervise(panel_client)
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await panel_client.wait_ready()
         monkeypatch.setattr(panel_client._writer, "drain", FailingDrain())
         if hang_up:
@@ -293,7 +294,7 @@ async def test_cancelling_the_supervisor_closes_the_connection(
     initialize() ends."""
     reply_with_the_session_start(panel_server, panel_client)
     supervisor = supervise(panel_client)
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await wait(panel_client, monkeypatch)
     supervisor.cancel()
     with pytest.raises(asyncio.CancelledError):
