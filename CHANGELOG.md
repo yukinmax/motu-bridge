@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.10.0](https://github.com/yukinmax/motu-bridge/compare/v0.9.0...v0.10.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* panel_connect_retries (MOTU_BRIDGE_PANEL_CONNECT_RETRIES) is removed, and panel_connect_retry_interval (MOTU_BRIDGE_PANEL_CONNECT_RETRY_INTERVAL) is renamed to panel_connect_retry_min_interval (MOTU_BRIDGE_PANEL_CONNECT_RETRY_MIN_INTERVAL).
+
+### Features
+
+* Connect to the panel in the background ([#53](https://github.com/yukinmax/motu-bridge/issues/53)) ([9e4b760](https://github.com/yukinmax/motu-bridge/commit/9e4b76080c8ee841bac52d2ee97644edfdd4d73a))
+* Hold live feedback until the controls are reported available ([#50](https://github.com/yukinmax/motu-bridge/issues/50)) ([b49dfc3](https://github.com/yukinmax/motu-bridge/commit/b49dfc36afd3ed40746e6ad11588f4b5f44c9f3a))
+* Lower the default startup_timeout to 60 seconds ([#54](https://github.com/yukinmax/motu-bridge/issues/54)) ([69dcaf4](https://github.com/yukinmax/motu-bridge/commit/69dcaf4c49c2df39a9ae3b828819162ce6700877))
+
+
+### Bug Fixes
+
+* Count a wakeup as sent only when it was written ([#58](https://github.com/yukinmax/motu-bridge/issues/58)) ([30cd528](https://github.com/yukinmax/motu-bridge/commit/30cd528b273b11c60b664d9232eea8929e54b021))
+* Drop a panel line over the stream limit instead of ending the request loop ([#58](https://github.com/yukinmax/motu-bridge/issues/58)) ([30cd528](https://github.com/yukinmax/motu-bridge/commit/30cd528b273b11c60b664d9232eea8929e54b021))
+* Drop the buffered panel changes when the connection is closed ([#58](https://github.com/yukinmax/motu-bridge/issues/58)) ([30cd528](https://github.com/yukinmax/motu-bridge/commit/30cd528b273b11c60b664d9232eea8929e54b021))
+* Ignore a panel write or read that fails after its connection is closed ([#55](https://github.com/yukinmax/motu-bridge/issues/55)) ([aa531bb](https://github.com/yukinmax/motu-bridge/commit/aa531bb082939543ace1c5970c5ff9df3f7e5f83))
+
 ## [0.9.0](https://github.com/yukinmax/motu-bridge/compare/v0.8.5...v0.9.0) (2026-12-03)
 
 
