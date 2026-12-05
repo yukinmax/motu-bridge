@@ -15,6 +15,8 @@ CHAN1_MUTE_PATH = "mix/chan/1/matrix/mute"
 UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
 METER_PATH = "mix/level"
 ERR_SCALES = "'scale' must be one of: linear, db, fader"
+# Seconds a test or fake waits for the code under test to finish.
+WAIT_TIMEOUT = 1
 # PanelSupervisor retry intervals short enough for tests, in seconds. The max
 # is not a doubling of the min, so a delay that reaches it is cut to it.
 SUPERVISOR_MIN_RETRY_INTERVAL = 0.001
@@ -77,7 +79,7 @@ async def wait_until_panel_hwcids_availability_reported(
     has finished, if one is running."""
     task = panel._availability_report_task
     if task is not None:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await task
     assert panel._availability_report_task is None
 

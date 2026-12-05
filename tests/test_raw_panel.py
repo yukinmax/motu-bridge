@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import socket
+from contextlib import asynccontextmanager
 from functools import partial
 from unittest.mock import AsyncMock
 
@@ -19,6 +20,7 @@ from helpers import (
     RAW_PANEL_SESSION_START_LINES,
     RAW_PANEL_SLEEPING_MAP_LINES,
     RAW_PANEL_TOPOLOGY_LINE,
+    WAIT_TIMEOUT,
     handle_raw_panel_lines,
     handle_raw_panel_lines_one_per_turn,
     raw_panel_sent_line,
@@ -39,6 +41,22 @@ class FailingRecordingHandler(RecordingHandler):
         if data["hwcid"] == self.failing_hwcid:
             raise RuntimeError("boom")
         await super().on_change(data, feed=feed, origin=origin)
+
+
+def map_change(*hwcids: int) -> tuple[dict, str, None]:
+    """The change that reports hwcids, as RecordingHandler records it."""
+    return {"hwcids": frozenset(hwcids)}, FEED_PANEL_MAP, None
+
+
+@asynccontextmanager
+async def running_panel_process_buffers(panel: raw_panel.RawPanel):
+    """Start process_buffers() and stop the panel when the block ends."""
+    task = asyncio.create_task(panel.process_buffers())
+    try:
+        yield
+    finally:
+        panel.stop()
+        await task
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +375,7 @@ async def test_wait_ready_waits_for_the_session_start(connected_panel):
     await asyncio.sleep(0)
     assert not waiting.done()
     await handle_raw_panel_lines(connected_panel, last_map_line)
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await waiting
     assert connected_panel.ready
 
@@ -452,11 +470,6 @@ def test_available_hwcid_of_a_map_value(map_value, hwcid):
 # ---------------------------------------------------------------------------
 # Map changes: the controls that became available are reported once per burst
 # ---------------------------------------------------------------------------
-
-
-def map_change(*hwcids: int) -> tuple[dict, str, None]:
-    """The change that reports hwcids, as RecordingHandler records it."""
-    return {"hwcids": frozenset(hwcids)}, FEED_PANEL_MAP, None
 
 
 async def test_a_connection_reports_its_whole_map_once(
@@ -567,7 +580,7 @@ async def test_disconnecting_cancels_the_pending_report(
     await handle_raw_panel_lines(connected_panel, *session_start_lines, "map=1:1")
     task = connected_panel._availability_report_task
     await connected_panel.disconnect()
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await asyncio.gather(task, return_exceptions=True)
     assert (
         task.cancelled(),
@@ -595,18 +608,19 @@ async def test_a_failing_handler_is_logged_and_the_next_report_is_made(
     assert recorder.changes == [map_change(1), map_change(2)]
 
 
+# ---------------------------------------------------------------------------
+# Change buffers: process_buffers and wakeup
+# ---------------------------------------------------------------------------
+
+
 async def test_process_buffers_sends_the_latest_change(panel, recorder):
     """Two moves of one control before the buffer runs reach the change
     handler as one change with the latest value, after a wakeup."""
     await panel.handle_request("HWC#13=Abs:500")
     await panel.handle_request("HWC#13=Abs:600")
-    task = asyncio.create_task(panel.process_buffers())
-    try:
-        async with asyncio.timeout(1):
+    async with running_panel_process_buffers(panel):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await recorder.changed.wait()
-    finally:
-        panel.stop()
-        await task
     assert recorder.changes == [({"hwcid": "13", "value": "600"}, "panel_events", None)]
     assert panel.sent == [panel.cmd_wakeup()]
 
@@ -615,13 +629,9 @@ async def test_a_second_change_handler_gets_the_change(panel, recorder):
     second = RecordingHandler()
     panel.add_change_handler(second)
     await panel.handle_request("HWC#13=Abs:600")
-    task = asyncio.create_task(panel.process_buffers())
-    try:
-        async with asyncio.timeout(1):
+    async with running_panel_process_buffers(panel):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await second.changed.wait()
-    finally:
-        panel.stop()
-        await task
     assert second.changes == recorder.changes
     assert len(second.changes) == 1
 
@@ -640,14 +650,10 @@ async def test_process_buffers_survives_a_failing_change(panel, caplog):
     panel.add_change_handler(failing)
     await panel.handle_request("HWC#13=Abs:500")
     await panel.handle_request("HWC#14=Abs:600")
-    task = asyncio.create_task(panel.process_buffers())
-    try:
+    async with running_panel_process_buffers(panel):
         with caplog.at_level(logging.ERROR, logger="raw_panel"):
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(WAIT_TIMEOUT):
                 await failing.changed.wait()
-    finally:
-        panel.stop()
-        await task
     assert failing.changes == [({"hwcid": "14", "value": "600"}, "panel_events", None)]
     failures = [r for r in caplog.records if r.exc_info]
     assert [r.exc_info[0] for r in failures] == [RuntimeError]
@@ -658,15 +664,11 @@ async def test_process_buffers_survives_a_failing_change(panel, caplog):
 async def test_process_buffers_waits_for_the_delay(panel, recorder):
     """A change stays in the buffer for `delay` seconds before it is sent."""
     await panel.handle_request("HWC#13=Abs:600")
-    task = asyncio.create_task(panel.process_buffers())
-    try:
+    async with running_panel_process_buffers(panel):
         await asyncio.sleep(0.1)
         assert recorder.changes == []
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await recorder.changed.wait()
-    finally:
-        panel.stop()
-        await task
 
 
 @pytest.mark.parametrize(
@@ -788,7 +790,7 @@ async def test_a_lost_connection_is_reported_and_left_to_disconnect(
     assert not waiting.done()
     with caplog.at_level(logging.DEBUG, logger="raw_panel"):
         await lose(panel_server, panel_client, monkeypatch)
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await waiting
         assert (panel_client.connected, panel_client.ready) == (False, False)
         assert panel_client._writer is not None
@@ -813,14 +815,14 @@ async def test_a_new_connection_is_not_lost_by_a_late_report(
     failing_drain = FailingDrain(released=False)
     monkeypatch.setattr(panel_client._writer, "drain", failing_drain)
     sending = asyncio.create_task(panel_client.send(panel_client.cmd_wakeup()))
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await failing_drain.started.wait()
     await lose_on_receive_eof(panel_server, panel_client, monkeypatch)
     await panel_client.disconnect()
     await panel_client.connect()
     caplog.clear()
     failing_drain.release.set()
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await sending
     assert panel_client.connected
     with pytest.raises(TimeoutError):
@@ -859,7 +861,7 @@ async def test_handle_requests_keeps_running_after_the_connection_is_lost(
     await panel_client.connect()
     task = asyncio.create_task(panel_client.handle_requests())
     panel_server.hang_up()
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT):
         await panel_client.wait_lost()
     await asyncio.sleep(0.01)
     assert not task.done()
