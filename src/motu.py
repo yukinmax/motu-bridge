@@ -125,12 +125,10 @@ class HTTPClient:
         body). Returns None when the request failed: any other status or a
         connection error or timeout counts as a failed attempt, which is retried
         up to `retries` times (None retries forever) with `retry_interval`
-        seconds between attempts. Retries never send the ETag.
+        seconds between attempts. Retries never send the ETag. Also returns
+        None, without retrying, if the client is not started or is closed
+        while waiting to retry.
         """
-        if not self.started:
-            logger.error("HTTP request attempted before session start: %s", url)
-            return None
-
         headers: dict[str, str] = {}
         if etag:
             headers["If-None-Match"] = etag
@@ -141,10 +139,16 @@ class HTTPClient:
         attempt = 0
 
         while True:
+            session = self._session
+            if session is None or session.closed:
+                if attempt == 0:
+                    logger.error("HTTP request attempted before session start: %s", url)
+                else:
+                    logger.info("HTTP request to %s ended; the session was closed", url)
+                return None
             attempt += 1
             try:
-                assert self._session is not None
-                async with self._session.request(
+                async with session.request(
                     method,
                     url,
                     params=params,
