@@ -15,6 +15,7 @@ from helpers import (
     SUPERVISOR_MIN_RETRY_INTERVAL,
     WAIT_TIMEOUT,
     raw_panel_sent_line,
+    wait_forever,
 )
 
 REFUSED = PanelAttempt(connects=False, connect_error=ConnectionRefusedError("no"))
@@ -254,7 +255,7 @@ async def wait_until_initialize_stalls(panel, monkeypatch) -> None:
 
     async def stalled_initialize() -> None:
         started.set()
-        await asyncio.Event().wait()
+        await wait_forever()
 
     monkeypatch.setattr(panel, "initialize", stalled_initialize)
     await started.wait()

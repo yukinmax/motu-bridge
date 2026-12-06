@@ -7,7 +7,7 @@ from typing import Any
 
 import motu
 import raw_panel
-from helpers import WAIT_TIMEOUT
+from helpers import WAIT_TIMEOUT, wait_forever
 
 ACCEPTED = motu._HttpResult(204, "No Content")
 
@@ -206,7 +206,7 @@ class FakeSupervisedPanel:
         self.connect_calls += 1
         if not self._script:
             self._script_used_up.set()
-            await asyncio.Event().wait()
+            await wait_forever()
         self._attempt = self._script.pop(0)
         if self._attempt.connects:
             self.connected = True
@@ -252,7 +252,7 @@ class FakeSupervisedPanel:
                 if attempt.loop_error is not None:
                     raise attempt.loop_error
                 return
-            await asyncio.Event().wait()
+            await wait_forever()
         except asyncio.CancelledError:
             self.cancelled_loops.add(name)
             raise

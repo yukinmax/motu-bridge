@@ -24,6 +24,7 @@ from helpers import (
     handle_raw_panel_lines,
     handle_raw_panel_lines_one_per_turn,
     raw_panel_sent_line,
+    wait_forever,
     wait_until_panel_hwcids_availability_reported,
 )
 
@@ -31,6 +32,11 @@ INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
 # One more than asyncio's default stream limit, which receive() reads under.
 OVERSIZED_LINE_LENGTH = 2**16 + 1
 OVERSIZED_LINE_MESSAGE = "Dropped a panel line over the stream limit"
+# Bytes that are not UTF-8, and what receive() logs for the line they make up.
+UNDECODABLE_LINE = b"\xff\xfe"
+UNDECODABLE_LINE_MESSAGE = f"Undecodable panel data: {UNDECODABLE_LINE + b'\r\n'!r}"
+# Seconds a test lets the wait for the connection to close run.
+SHORT_CLOSE_TIMEOUT = 0.01
 
 
 class FailingRecordingHandler(RecordingHandler):
@@ -411,6 +417,53 @@ async def test_disconnecting_without_a_connection_does_nothing(panel, caplog):
     assert caplog.records == []
 
 
+async def fail_wait_closed() -> None:
+    raise ConnectionResetError("reset")
+
+
+def fail_close() -> None:
+    raise BrokenPipeError("broken")
+
+
+@pytest.mark.parametrize(
+    ("method", "replacement", "cause"),
+    [
+        param(
+            "wait_closed",
+            fail_wait_closed,
+            "ConnectionResetError",
+            id="wait-closed-fails",
+        ),
+        param("wait_closed", wait_forever, "TimeoutError", id="wait-closed-times-out"),
+        param("close", fail_close, "BrokenPipeError", id="close-fails"),
+    ],
+)
+async def test_disconnecting_goes_on_when_the_graceful_close_fails(
+    panel_server, panel_client, monkeypatch, caplog, method, replacement, cause
+):
+    """A close that fails or does not finish within _CLOSE_TIMEOUT is logged as
+    one warning that names the cause, and does not keep disconnect() from
+    closing the transport and forgetting what the panel reported."""
+    monkeypatch.setattr(raw_panel, "_CLOSE_TIMEOUT", SHORT_CLOSE_TIMEOUT)
+    host, port = panel_client.host, panel_client.port
+    await panel_client.connect()
+    await handle_raw_panel_lines(panel_client, *RAW_PANEL_SESSION_START_LINES)
+    transport = panel_client._writer.transport
+    monkeypatch.setattr(panel_client._writer, method, replacement)
+    with caplog.at_level(logging.INFO, logger="raw_panel"):
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            await panel_client.disconnect()
+    assert transport.is_closing()
+    assert (panel_client.connected, panel_client._writer) == (False, None)
+    assert panel_client.info["model"] is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"Can't close the connection gracefully ({cause}); aborting transport"
+    ]
+    assert f"Connection to {host}:{port} is closed" in caplog.messages
+    assert "Panel info was purged" in caplog.messages
+
+
 @pytest.mark.parametrize(
     "lines",
     [
@@ -762,18 +815,27 @@ async def test_send_writes_the_message_to_the_panel(panel_server, panel_client):
     assert panel_server.received[-1] == raw_panel_sent_line(wakeup)
 
 
-async def test_a_line_over_the_stream_limit_is_dropped(panel_client, caplog):
+@pytest.mark.parametrize(
+    ("line", "warning"),
+    [
+        param(
+            b"x" * OVERSIZED_LINE_LENGTH,
+            OVERSIZED_LINE_MESSAGE,
+            id="over-the-stream-limit",
+        ),
+        param(UNDECODABLE_LINE, UNDECODABLE_LINE_MESSAGE, id="undecodable"),
+    ],
+)
+async def test_an_unusable_line_is_dropped(panel_client, caplog, line, warning):
     """The line is logged and dropped, the connection stays up, and the next
     line is read."""
     await panel_client.connect()
-    panel_client._reader.feed_data(
-        b"x" * OVERSIZED_LINE_LENGTH + b"\r\n_model=SK_WAVEBOARD\r\n"
-    )
+    panel_client._reader.feed_data(line + b"\r\n_model=SK_WAVEBOARD\r\n")
     with caplog.at_level(logging.WARNING, logger="raw_panel"):
         assert await panel_client.receive() is None
         assert panel_client.connected
         assert await panel_client.receive() == "_model=SK_WAVEBOARD"
-    assert [r.msg for r in caplog.records] == [OVERSIZED_LINE_MESSAGE]
+    assert [r.getMessage() for r in caplog.records] == [warning]
 
 
 async def lose_on_receive_eof(panel_server, panel, monkeypatch) -> None:

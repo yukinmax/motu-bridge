@@ -23,6 +23,11 @@ SUPERVISOR_MIN_RETRY_INTERVAL = 0.001
 SUPERVISOR_MAX_RETRY_INTERVAL = 0.003
 
 
+async def wait_forever() -> None:
+    """Wait until canceled: a loop or a call that never finishes."""
+    await asyncio.Event().wait()
+
+
 def err_no_such_path(path: str) -> str:
     return f"No such MOTU path: {path}"
 

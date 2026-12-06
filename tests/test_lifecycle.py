@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import api
+from helpers import wait_forever
 
 LOOPS = (
     (api.panel_supervisor, "run"),
@@ -22,7 +23,7 @@ SHUTDOWN_TIMEOUT = 2
 
 async def idle(*args, **kwargs) -> None:
     """A loop that runs until it is cancelled."""
-    await asyncio.Event().wait()
+    await wait_forever()
 
 
 async def fail(*args, **kwargs) -> None:
