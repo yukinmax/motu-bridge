@@ -58,7 +58,7 @@ The application is wired together in `src/api.py`. At startup it opens the share
 ├── .github/
 │   ├── dependabot.yml             Dependabot config for security updates
 │   └── workflows/
-│       ├── ci.yml                 CI: ruff, pytest and the pull request version check
+│       ├── ci.yml                 CI: ruff, pytest, the Docker image build and the pull request version check
 │       ├── dependency-review.yml  Dependency review for pull requests
 │       ├── pr-title.yml           Checks pull request titles against the convention in CONTRIBUTING.md
 │       └── release.yml            release-please release PRs, GitHub Releases and Docker images

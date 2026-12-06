@@ -14,7 +14,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-Pull requests also run a dependency review, which fails if the change introduces a high or critical vulnerability.
+Pull requests also run a dependency review, which fails if the change introduces a high or critical vulnerability. CI also builds the Docker image for linux/amd64, without pushing it.
 
 ## Pull requests
 
