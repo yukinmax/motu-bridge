@@ -205,11 +205,15 @@ def _panel_controller(
 
 @pytest.fixture
 async def controller(
-    store, http, ready_panel, short_availability_report_settle_delay
+    store,
+    http,
+    ready_panel,
+    recorder,
+    short_availability_report_settle_delay,  # noqa: ARG001
 ) -> binding.MotuController:
     """Both controllers around a DataStore over the fake HTTP client, as api.py
     wires them, with the feedback controls available. The DataStore shares the
-    fake store's data."""
+    fake store's data, and the recorder gets its changes."""
     ds = motu.DataStore(
         http,
         host="motu",
@@ -222,6 +226,7 @@ async def controller(
     ds.data = store.data
     feedback = _panel_controller(FEEDBACK, panel=ready_panel, datastore=ds, http=http)
     ds.add_change_handler(feedback)
+    ds.add_change_handler(recorder)
     await handle_raw_panel_map_until_reported(ready_panel, ALL_CONTROLS)
     service = MixerService(ds, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
@@ -382,14 +387,18 @@ def _mono_meter_display(hwcid: int) -> dict:
     ],
 )
 async def test_motu_controller_feedback(
-    controller, panel, store, initial, events, stored, feedback
+    controller, panel, recorder, store, initial, events, stored, feedback
 ):
     """Starting from the fixture data updated with `initial`, send the panel
     events (hwcid, value) in order, then check the stored values and what the
-    panel got back."""
+    panel got back. Each change an event causes carries its hwcid as the origin,
+    for echo suppression."""
     store.data.update(initial)
     for hwcid, value in events:
+        recorder.changes.clear()
         await controller.process_hwc(hwcid, value)
+        origins = [o for _, feed, o in recorder.changes if feed == FEED_DATASTORE]
+        assert set(origins) <= {str(hwcid)}
     assert {path: store.data[path] for path in stored} == stored
     assert _feedback(panel.sent) == feedback
 
@@ -458,11 +467,11 @@ async def test_motu_controller_logs_unknown_paths(
         param(False, {MUTE_PATH: 1.0}, {}, id="post-fader-muted"),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_panel_controller_meters(
     store,
     ready_panel,
     http,
-    short_availability_report_settle_delay,
     pre_fader,
     initial,
     meter,
@@ -587,11 +596,11 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
         param({METER_HWC}, True, id="the-meter"),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     store,
     ready_panel,
     http,
-    short_availability_report_settle_delay,
     appeared,
     meter_resent,
 ):
@@ -667,11 +676,11 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
         param([], ["map={hwcid}:{hwcid}"], id="awaiting-the-report"),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_live_feedback_is_held_until_the_control_is_reported(
     store,
     ready_panel,
     http,
-    short_availability_report_settle_delay,
     feed,
     stored,
     change,
@@ -715,8 +724,9 @@ async def test_live_feedback_is_held_until_the_control_is_reported(
     )
 
 
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_a_panel_map_burst_is_one_write_for_a_connection_and_a_wake_up(
-    store, connected_panel, http, short_availability_report_settle_delay
+    store, connected_panel, http
 ):
     """The controller is subscribed to the panel map as api.py does it. The map
     lines of a new connection and of a wake-up each end in one write."""

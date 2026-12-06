@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, override
 
 from motu import DEVICE_DECIMALS
 
@@ -194,10 +194,12 @@ class Codec(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class BoolCodec:
+class BoolCodec(Codec):
+    @override
     def decode(self, stored: Any, scale: str | None) -> Reading:
         return Reading(bool(stored))
 
+    @override
     def encode(self, value: object, scale: str | None) -> float:
         if not isinstance(value, bool):
             raise InvalidValue("'value' must be true or false")
@@ -205,14 +207,16 @@ class BoolCodec:
 
 
 @dataclass(frozen=True, slots=True)
-class NumberCodec:
+class NumberCodec(Codec):
     minimum: float
     maximum: float
     unit: str | None = None
 
+    @override
     def decode(self, stored: Any, scale: str | None) -> Reading:
         return Reading(float(stored), {"unit": self.unit})
 
+    @override
     def encode(self, value: object, scale: str | None) -> float:
         number = _number(value)
         if not self.minimum <= number <= self.maximum:
@@ -223,12 +227,14 @@ class NumberCodec:
 
 
 @dataclass(frozen=True, slots=True)
-class EnumCodec:
+class EnumCodec(Codec):
     options: Mapping[int, str]
 
+    @override
     def decode(self, stored: Any, scale: str | None) -> Reading:
         return Reading(int(stored))
 
+    @override
     def encode(self, value: object, scale: str | None) -> float:
         if (
             isinstance(value, bool)
@@ -241,7 +247,7 @@ class EnumCodec:
 
 
 @dataclass(frozen=True, slots=True)
-class LevelCodec:
+class LevelCodec(Codec):
     """Linear gain within [minimum, maximum], written on any of its scales.
 
     Written gains are limited to the range and rounded to the MOTU's
@@ -252,9 +258,11 @@ class LevelCodec:
     maximum: float
     scales: Mapping[str, LevelScale] = LEVEL_SCALES
 
+    @override
     def decode(self, stored: Any, scale: str | None) -> Reading:
         return Reading(self.scales[scale].from_gain(float(stored)), {"scale": scale})
 
+    @override
     def encode(self, value: object, scale: str | None) -> float:
         gain = self.scales[scale].to_gain(value)
         return round(min(max(gain, self.minimum), self.maximum), DEVICE_DECIMALS)

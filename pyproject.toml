@@ -26,7 +26,31 @@ src = ["src", "tests"]
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "UP", "B", "SIM", "ASYNC", "RET", "RUF"]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "ASYNC",
+    "RET",
+    "RUF",
+    "PT",
+    "C4",
+    "PERF",
+    "ARG",
+    "S",
+]
+ignore = [
+    # The tests import param by name, which keeps a parametrize table short
+    "PT013",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The tests use assert
+"tests/**" = ["S101"]
 
 [tool.pytest]
 testpaths = ["tests"]

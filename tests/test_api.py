@@ -71,7 +71,7 @@ def store(store, monkeypatch):
 
 
 @pytest.fixture
-def client(store):
+def client(store):  # noqa: ARG001
     return api.app.test_client()
 
 
@@ -499,7 +499,7 @@ async def test_errors_rejected(client, store, method, url, body):
 
 
 async def test_errors_unexpected(client, monkeypatch):
-    async def fail(*args, **kwargs):
+    async def fail(*_args, **_kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(api.motu_ds, "set", fail)

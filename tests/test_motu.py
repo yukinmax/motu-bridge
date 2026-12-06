@@ -105,7 +105,7 @@ async def test_http_client_request_ends_when_closed_between_attempts(caplog):
     retrying."""
     attempts = 0
 
-    async def handler(request):
+    async def handler(_request):
         nonlocal attempts
         attempts += 1
         await http.close()
@@ -128,7 +128,7 @@ async def test_http_client_request_ends_when_closed_between_attempts(caplog):
 # ---------------------------------------------------------------------------
 
 
-async def _set_in_datastore(datastore, http) -> None:
+async def _set_in_datastore(datastore, _http) -> None:
     await datastore.set(MUTE_PATH, 1.0)
 
 

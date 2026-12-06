@@ -9,7 +9,7 @@ means retry forever. Both are exposed as None on the settings object.
 """
 
 import os
-from typing import Annotated, Literal
+from typing import Annotated, Literal, override
 
 from pydantic import (
     AfterValidator,
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     motu_port: Port = 80
     panel_host: str = "waveboard"
     panel_port: Port = 9923
-    api_host: str = "0.0.0.0"
+    api_host: str = "0.0.0.0"  # noqa: S104  # all interfaces, for the container
     api_port: Port = 5000
     log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
 
@@ -97,6 +97,7 @@ class Settings(BaseSettings):
         return value
 
     @classmethod
+    @override
     def settings_customise_sources(
         cls,
         settings_cls,

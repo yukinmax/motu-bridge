@@ -21,12 +21,12 @@ STOPPABLE = (api.motu_ds, api.motu_ms)
 SHUTDOWN_TIMEOUT = 2
 
 
-async def idle(*args, **kwargs) -> None:
+async def idle(*_args, **_kwargs) -> None:
     """A loop that runs until it is cancelled."""
     await wait_forever()
 
 
-async def fail(*args, **kwargs) -> None:
+async def fail(*_args, **_kwargs) -> None:
     """A loop that fails as soon as it starts."""
     raise RuntimeError("boom")
 
@@ -55,12 +55,14 @@ async def run_app() -> float:
     return time.perf_counter() - started
 
 
-async def test_shutdown_stops_the_loops_at_once(idle_app):
+@pytest.mark.usefixtures("idle_app")
+async def test_shutdown_stops_the_loops_at_once():
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
     assert all(owner._stopped for owner in STOPPABLE)
 
 
-async def test_the_panel_is_left_to_the_supervisor(idle_app, monkeypatch):
+@pytest.mark.usefixtures("idle_app")
+async def test_the_panel_is_left_to_the_supervisor(monkeypatch):
     """Startup does not wait for the panel to connect. run_loops starts the
     supervisor, which connects the panel, runs its loops and disconnects it, and
     neither startup, run_loops nor shutdown does any of that itself."""
@@ -77,7 +79,8 @@ async def test_the_panel_is_left_to_the_supervisor(idle_app, monkeypatch):
     assert [name for name, call in panel_calls.items() if call.called] == []
 
 
-async def test_a_failing_loop_is_logged_once(idle_app, monkeypatch, caplog):
+@pytest.mark.usefixtures("idle_app")
+async def test_a_failing_loop_is_logged_once(monkeypatch, caplog):
     monkeypatch.setattr(api.panel_supervisor, "run", fail)
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
     failures = [r for r in caplog.records if r.name == "api"]
