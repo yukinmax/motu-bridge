@@ -5,7 +5,7 @@ import logging
 import socket
 from contextlib import asynccontextmanager, suppress
 from functools import partial
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pytest import param
@@ -443,16 +443,19 @@ async def test_disconnecting_goes_on_when_the_graceful_close_fails(
 ):
     """A close that fails or does not finish within _CLOSE_TIMEOUT is logged as
     one warning that names the cause, and does not keep disconnect() from
-    closing the transport and forgetting what the panel reported."""
+    aborting the transport and forgetting what the panel reported."""
     monkeypatch.setattr(raw_panel, "_CLOSE_TIMEOUT", SHORT_CLOSE_TIMEOUT)
     host, port = panel_client.host, panel_client.port
     await panel_client.connect()
     await handle_raw_panel_lines(panel_client, *RAW_PANEL_SESSION_START_LINES)
     transport = panel_client._writer.transport
+    abort = Mock(wraps=transport.abort)
+    monkeypatch.setattr(transport, "abort", abort)
     monkeypatch.setattr(panel_client._writer, method, replacement)
     with caplog.at_level(logging.INFO, logger="raw_panel"):
         async with asyncio.timeout(WAIT_TIMEOUT):
             await panel_client.disconnect()
+    abort.assert_called_once()
     assert transport.is_closing()
     assert (panel_client.connected, panel_client._writer) == (False, None)
     assert panel_client.info["model"] is None
