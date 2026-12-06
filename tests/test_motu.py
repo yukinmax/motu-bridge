@@ -1,5 +1,7 @@
 """MOTU endpoints over the fake HTTP client."""
 
+import logging
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -96,6 +98,29 @@ async def test_http_client_request(statuses, result, etags_sent):
         finally:
             await http.close()
     assert seen == etags_sent
+
+
+async def test_http_client_request_ends_when_closed_between_attempts(caplog):
+    """A close() after a failed attempt ends the request with None instead of
+    retrying."""
+    attempts = 0
+
+    async def handler(request):
+        nonlocal attempts
+        attempts += 1
+        await http.close()
+        return web.Response(status=500)
+
+    app = web.Application()
+    app.router.add_get("/datastore", handler)
+    http = motu.HTTPClient(retry_interval=0, connector_limit=1)
+    async with TestServer(app) as server:
+        await http.start()
+        url = str(server.make_url("/datastore"))
+        with caplog.at_level(logging.INFO, logger="motu"):
+            assert await http.request(url) is None
+    assert attempts == 1
+    assert f"HTTP request to {url} ended; the session was closed" in caplog.messages
 
 
 # ---------------------------------------------------------------------------
