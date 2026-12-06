@@ -428,7 +428,7 @@ class RawPanel:
                 )
                 logger.debug("%r", e)
                 transport = writer.transport
-                if transport is not None and not transport.is_closing():
+                if transport is not None:
                     transport.abort()
         logger.info("Connection to %s:%s is closed", self.host, self.port)
         self._purge_panel_state()
