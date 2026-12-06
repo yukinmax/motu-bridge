@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
 
+# One run at a time, and do not cancel an in-progress publish
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
