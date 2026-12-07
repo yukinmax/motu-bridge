@@ -3,7 +3,6 @@
 from typing import override
 
 import pytest
-from pytest import param
 
 from fakes import RecordingHandler
 from feeds import ChangeHandler, ChangeHandlers
@@ -41,9 +40,9 @@ def handlers(log) -> ChangeHandlers:
 @pytest.mark.parametrize(
     ("feed", "called"),
     [
-        param("a", ["all-first", "a-only", "a-and-b", "all-last"], id="feed-a"),
-        param("b", ["all-first", "a-and-b", "all-last"], id="feed-b"),
-        param("c", ["all-first", "all-last"], id="feed-nobody-subscribed-to"),
+        pytest.param("a", ["all-first", "a-only", "a-and-b", "all-last"], id="feed-a"),
+        pytest.param("b", ["all-first", "a-and-b", "all-last"], id="feed-b"),
+        pytest.param("c", ["all-first", "all-last"], id="feed-nobody-subscribed-to"),
     ],
 )
 async def test_a_change_goes_to_the_handlers_of_its_feed_in_order(
@@ -64,9 +63,9 @@ async def test_a_handler_added_after_a_change_is_called_in_order(handlers, log):
 @pytest.mark.parametrize(
     ("feeds", "feed", "handled"),
     [
-        param({"a"}, "a", True, id="subscribed"),
-        param({"a"}, "b", False, id="other-feed"),
-        param(None, "b", True, id="every-feed"),
+        pytest.param({"a"}, "a", True, id="subscribed"),
+        pytest.param({"a"}, "b", False, id="other-feed"),
+        pytest.param(None, "b", True, id="every-feed"),
     ],
 )
 def test_handles_tells_whether_a_handler_gets_the_feed(feeds, feed, handled):
@@ -95,8 +94,8 @@ async def test_a_failing_handler_stops_the_ones_after_it_and_raises(recorder):
 @pytest.mark.parametrize(
     ("feeds", "error", "message"),
     [
-        param("datastore", TypeError, "not a string", id="a-string"),
-        param([], ValueError, "at least one feed", id="no-feeds"),
+        pytest.param("datastore", TypeError, "not a string", id="a-string"),
+        pytest.param([], ValueError, "at least one feed", id="no-feeds"),
     ],
 )
 def test_feeds_must_name_at_least_one_feed(recorder, feeds, error, message):

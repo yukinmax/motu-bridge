@@ -8,7 +8,6 @@ from functools import partial
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pytest import param
 
 import raw_panel
 from fakes import FailingDrain, RecordingHandler, RecordingPanel
@@ -77,9 +76,9 @@ async def running_panel_process_buffers(panel: raw_panel.RawPanel):
 @pytest.mark.parametrize(
     ("value", "normalized"),
     [
-        param("Down", "Down", id="plain"),
-        param("State:Down", "Down", id="prefixed"),
-        param("Abs:600", "600", id="absolute"),
+        pytest.param("Down", "Down", id="plain"),
+        pytest.param("State:Down", "Down", id="prefixed"),
+        pytest.param("Abs:600", "600", id="absolute"),
     ],
 )
 def test_normalize_hwc_value(value, normalized):
@@ -93,14 +92,14 @@ COLOR_8 = {"HWCColor": {"ColorIndex": {"Index": 8}}}
 @pytest.mark.parametrize(
     ("messages", "batched"),
     [
-        param([], None, id="none"),
-        param([{"HWCIDs": [1], **MODE_4}], {"HWCIDs": [1], **MODE_4}, id="one"),
-        param(
+        pytest.param([], None, id="none"),
+        pytest.param([{"HWCIDs": [1], **MODE_4}], {"HWCIDs": [1], **MODE_4}, id="one"),
+        pytest.param(
             [{"HWCIDs": [1], **MODE_4}, {"HWCIDs": [2], **MODE_4}],
             {"HWCIDs": [1, 2], **MODE_4},
             id="same-body",
         ),
-        param(
+        pytest.param(
             [
                 {"HWCIDs": [1], **MODE_4},
                 {"HWCIDs": [2], **COLOR_8},
@@ -118,43 +117,45 @@ def test_batch_hwc(messages, batched):
 @pytest.mark.parametrize(
     ("builder", "args", "kwargs", "message"),
     [
-        param("hwc_mode", (1,), {}, {"HWCIDs": [1], "HWCMode": {}}, id="mode-off"),
-        param(
+        pytest.param(
+            "hwc_mode", (1,), {}, {"HWCIDs": [1], "HWCMode": {}}, id="mode-off"
+        ),
+        pytest.param(
             "hwc_mode",
             (1,),
             {"state": 4, "blink_pattern": 2, "output": True},
             {"HWCIDs": [1], "HWCMode": {"State": 4, "BlinkPattern": 2, "Output": True}},
             id="mode",
         ),
-        param(
+        pytest.param(
             "hwc_fader",
             (13, 0),
             {},
             {"HWCIDs": [13], "HWCExtended": {"Interpretation": 5}},
             id="fader-bottom",
         ),
-        param(
+        pytest.param(
             "hwc_fader",
             (13, 645),
             {},
             {"HWCIDs": [13], "HWCExtended": {"Interpretation": 5, "Value": 645}},
             id="fader",
         ),
-        param(
+        pytest.param(
             "hwc_color",
             (1,),
             {"index": 8},
             {"HWCIDs": [1], **COLOR_8},
             id="color-index",
         ),
-        param(
+        pytest.param(
             "hwc_color",
             (1,),
             {"index": 8, "red": {"Value": 1}},
             {"HWCIDs": [1], "HWCColor": {"ColorRGB": {"Red": {"Value": 1}}}},
             id="color-rgb-wins",
         ),
-        param(
+        pytest.param(
             "hwc_text",
             (29,),
             {"title": "Mic", "text1": " -5.0", "solid_header": True, "formatting": 7},
@@ -169,14 +170,14 @@ def test_batch_hwc(messages, batched):
             },
             id="text",
         ),
-        param(
+        pytest.param(
             "hwc_meter",
             (37,),
             {},
             {"HWCIDs": [37], "Processors": {"Audiometer": {}}},
             id="meter-empty",
         ),
-        param(
+        pytest.param(
             "hwc_meter",
             (37,),
             {"mono": True, "data1": 500, "peak1": 600},
@@ -194,22 +195,24 @@ def test_batch_hwc(messages, batched):
             },
             id="meter",
         ),
-        param("cmd_wakeup", (), {}, [{"Command": {"WakeUp": True}}], id="wakeup"),
-        param(
+        pytest.param(
+            "cmd_wakeup", (), {}, [{"Command": {"WakeUp": True}}], id="wakeup"
+        ),
+        pytest.param(
             "cmd_set_sleep_timeout",
             (0,),
             {},
             [{"Command": {"SetSleepTimeout": {}}}],
             id="sleep-timeout-default",
         ),
-        param(
+        pytest.param(
             "cmd_set_sleep_timeout",
             (600000,),
             {},
             [{"Command": {"SetSleepTimeout": {"Value": 600000}}}],
             id="sleep-timeout",
         ),
-        param(
+        pytest.param(
             "cmd_set_panel_brightness",
             (),
             {"leds": 4, "oleds": 0},
@@ -230,12 +233,14 @@ def test_message_builders(panel, builder, args, kwargs, message):
 @pytest.mark.parametrize(
     ("request_line", "attribute", "value"),
     [
-        param("_model=SK_WAVEBOARD", "info", {"model": "SK_WAVEBOARD"}, id="info"),
-        param(
+        pytest.param(
+            "_model=SK_WAVEBOARD", "info", {"model": "SK_WAVEBOARD"}, id="info"
+        ),
+        pytest.param(
             "_sleepTimer=600000", "info", {"panel_sleep_timeout": 600000}, id="sleep"
         ),
-        param("map=13:1", "_panel_map", {"13": "1"}, id="map"),
-        param(
+        pytest.param("map=13:1", "_panel_map", {"13": "1"}, id="map"),
+        pytest.param(
             '_panelTopology_HWC={"HWc": []}',
             "_panel_topology",
             {"HWC": {"HWc": []}},
@@ -252,10 +257,10 @@ async def test_handle_request(panel, request_line, attribute, value):
 @pytest.mark.parametrize(
     "request_line",
     [
-        param("", id="empty"),
-        param("nack", id="nack"),
-        param("garbage", id="invalid"),
-        param("Unknown=1", id="unknown-command"),
+        pytest.param("", id="empty"),
+        pytest.param("nack", id="nack"),
+        pytest.param("garbage", id="invalid"),
+        pytest.param("Unknown=1", id="unknown-command"),
     ],
 )
 async def test_handle_request_ignores(panel, request_line):
@@ -279,25 +284,31 @@ async def test_handle_request_tracks_the_sleep_state(panel):
 @pytest.mark.parametrize(
     ("lines", "ready"),
     [
-        param(
+        pytest.param(
             RAW_PANEL_SESSION_START_LINES,
             True,
             id="model-topology-and-map",
         ),
-        param(
+        pytest.param(
             [*RAW_PANEL_MAP_LINES, RAW_PANEL_TOPOLOGY_LINE, RAW_PANEL_MODEL_LINE],
             True,
             id="map-first",
         ),
-        param([RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], False, id="no-model"),
-        param([RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], False, id="no-topology"),
-        param([RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], False, id="no-map"),
-        param(
+        pytest.param(
+            [RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], False, id="no-model"
+        ),
+        pytest.param(
+            [RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], False, id="no-topology"
+        ),
+        pytest.param(
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], False, id="no-map"
+        ),
+        pytest.param(
             [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE, "map=1:1"],
             False,
             id="map-lacks-a-component",
         ),
-        param(
+        pytest.param(
             [
                 RAW_PANEL_MODEL_LINE,
                 RAW_PANEL_TOPOLOGY_LINE,
@@ -307,7 +318,7 @@ async def test_handle_request_tracks_the_sleep_state(panel):
             True,
             id="extra-map-entry",
         ),
-        param(
+        pytest.param(
             [
                 RAW_PANEL_MODEL_LINE,
                 RAW_PANEL_TOPOLOGY_LINE,
@@ -316,12 +327,12 @@ async def test_handle_request_tracks_the_sleep_state(panel):
             True,
             id="all-controls-unavailable",
         ),
-        param(
+        pytest.param(
             [RAW_PANEL_MODEL_LINE, RAW_PANEL_EMPTY_TOPOLOGY_LINE],
             True,
             id="no-components",
         ),
-        param(
+        pytest.param(
             [
                 RAW_PANEL_MODEL_LINE,
                 '_panelTopology_HWC={"HWc":[{"txt":"x"},{"id":1}]}',
@@ -428,14 +439,16 @@ def fail_close() -> None:
 @pytest.mark.parametrize(
     ("method", "replacement", "cause"),
     [
-        param(
+        pytest.param(
             "wait_closed",
             fail_wait_closed,
             "ConnectionResetError",
             id="wait-closed-fails",
         ),
-        param("wait_closed", wait_forever, "TimeoutError", id="wait-closed-times-out"),
-        param("close", fail_close, "BrokenPipeError", id="close-fails"),
+        pytest.param(
+            "wait_closed", wait_forever, "TimeoutError", id="wait-closed-times-out"
+        ),
+        pytest.param("close", fail_close, "BrokenPipeError", id="close-fails"),
     ],
 )
 async def test_disconnecting_goes_on_when_the_graceful_close_fails(
@@ -470,9 +483,15 @@ async def test_disconnecting_goes_on_when_the_graceful_close_fails(
 @pytest.mark.parametrize(
     "lines",
     [
-        param([RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], id="model-is-forgotten"),
-        param([RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], id="topology-is-forgotten"),
-        param([RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], id="map-is-forgotten"),
+        pytest.param(
+            [RAW_PANEL_TOPOLOGY_LINE, *RAW_PANEL_MAP_LINES], id="model-is-forgotten"
+        ),
+        pytest.param(
+            [RAW_PANEL_MODEL_LINE, *RAW_PANEL_MAP_LINES], id="topology-is-forgotten"
+        ),
+        pytest.param(
+            [RAW_PANEL_MODEL_LINE, RAW_PANEL_TOPOLOGY_LINE], id="map-is-forgotten"
+        ),
     ],
 )
 async def test_a_new_connection_needs_its_own_session_start(connected_panel, lines):
@@ -496,11 +515,13 @@ async def test_available_hwcids_lists_each_id_once(panel):
 @pytest.mark.parametrize(
     ("reported_map_lines", "unreported_map_lines", "hwcids"),
     [
-        param([], [], set(), id="no-map"),
-        param([], RAW_PANEL_MAP_LINES, set(), id="awaiting-the-report"),
-        param(RAW_PANEL_MAP_LINES, [], {1, 2}, id="reported"),
-        param(RAW_PANEL_MAP_LINES, RAW_PANEL_SLEEPING_MAP_LINES, set(), id="asleep"),
-        param(
+        pytest.param([], [], set(), id="no-map"),
+        pytest.param([], RAW_PANEL_MAP_LINES, set(), id="awaiting-the-report"),
+        pytest.param(RAW_PANEL_MAP_LINES, [], {1, 2}, id="reported"),
+        pytest.param(
+            RAW_PANEL_MAP_LINES, RAW_PANEL_SLEEPING_MAP_LINES, set(), id="asleep"
+        ),
+        pytest.param(
             RAW_PANEL_MAP_LINES,
             ["map=2:0", "map=2:2"],
             {1},
@@ -525,11 +546,11 @@ async def test_reported_available_hwcids_leave_out_ids_awaiting_the_report(
 @pytest.mark.parametrize(
     ("map_value", "hwcid"),
     [
-        param("5", 5, id="plain"),
-        param("2147483653", 5, id="off-screen-flag-masked"),
-        param("0", None, id="absent"),
-        param("2147483648", None, id="off-screen-flag-only"),
-        param("x", None, id="not-a-number"),
+        pytest.param("5", 5, id="plain"),
+        pytest.param("2147483653", 5, id="off-screen-flag-masked"),
+        pytest.param("0", None, id="absent"),
+        pytest.param("2147483648", None, id="off-screen-flag-only"),
+        pytest.param("x", None, id="not-a-number"),
     ],
 )
 def test_available_hwcid_of_a_map_value(map_value, hwcid):
@@ -581,14 +602,14 @@ async def test_a_late_control_is_reported_on_its_own(ready_panel, recorder):
 @pytest.mark.parametrize(
     ("before", "line", "reported_hwcids"),
     [
-        param([], "map=1:1", {1}, id="new-entry"),
-        param(["map=1:0"], "map=1:1", {1}, id="absent-to-available"),
-        param(["map=1:1"], "map=1:1", set(), id="unchanged"),
-        param(["map=1:1"], "map=1:0", set(), id="becomes-absent"),
-        param([], "map=1:2147483649", {1}, id="off-screen-control"),
-        param([], "map=1:2147483648", set(), id="off-screen-flag-only"),
-        param(["map=1:2147483649"], "map=1:1", set(), id="comes-on-screen"),
-        param(["map=1:1"], "map=1:7", {7}, id="remapped"),
+        pytest.param([], "map=1:1", {1}, id="new-entry"),
+        pytest.param(["map=1:0"], "map=1:1", {1}, id="absent-to-available"),
+        pytest.param(["map=1:1"], "map=1:1", set(), id="unchanged"),
+        pytest.param(["map=1:1"], "map=1:0", set(), id="becomes-absent"),
+        pytest.param([], "map=1:2147483649", {1}, id="off-screen-control"),
+        pytest.param([], "map=1:2147483648", set(), id="off-screen-flag-only"),
+        pytest.param(["map=1:2147483649"], "map=1:1", set(), id="comes-on-screen"),
+        pytest.param(["map=1:1"], "map=1:7", {7}, id="remapped"),
     ],
 )
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
@@ -629,8 +650,8 @@ async def test_a_control_is_held_until_the_panel_is_ready(connected_panel, recor
 @pytest.mark.parametrize(
     "session_start_lines",
     [
-        param([], id="waiting-for-ready"),
-        param(
+        pytest.param([], id="waiting-for-ready"),
+        pytest.param(
             [RAW_PANEL_MODEL_LINE, RAW_PANEL_EMPTY_TOPOLOGY_LINE],
             id="waiting-for-the-quiet-gap",
         ),
@@ -785,8 +806,8 @@ async def test_connect_initializes_and_receives(panel_server, panel_client):
 @pytest.mark.parametrize(
     ("use", "result"),
     [
-        param(lambda panel: panel.receive(), None, id="receive"),
-        param(lambda panel: panel.send(panel.cmd_wakeup()), False, id="send"),
+        pytest.param(lambda panel: panel.receive(), None, id="receive"),
+        pytest.param(lambda panel: panel.send(panel.cmd_wakeup()), False, id="send"),
     ],
 )
 @pytest.mark.parametrize("connections", [0, 1], ids=["never-connected", "lost"])
@@ -818,12 +839,12 @@ async def test_send_writes_the_message_to_the_panel(panel_server, panel_client):
 @pytest.mark.parametrize(
     ("line", "warning"),
     [
-        param(
+        pytest.param(
             b"x" * OVERSIZED_LINE_LENGTH,
             OVERSIZED_LINE_MESSAGE,
             id="over-the-stream-limit",
         ),
-        param(UNDECODABLE_LINE, UNDECODABLE_LINE_MESSAGE, id="undecodable"),
+        pytest.param(UNDECODABLE_LINE, UNDECODABLE_LINE_MESSAGE, id="undecodable"),
     ],
 )
 async def test_an_unusable_line_is_dropped(panel_client, caplog, line, warning):
@@ -861,23 +882,23 @@ async def lose_on_send_error(
 @pytest.mark.parametrize(
     ("lose", "cause"),
     [
-        param(lose_on_receive_eof, "EOF", id="receive-eof"),
-        param(
+        pytest.param(lose_on_receive_eof, "EOF", id="receive-eof"),
+        pytest.param(
             partial(lose_on_receive_error, error=ConnectionResetError("lost")),
             "ConnectionResetError on receive",
             id="receive-error",
         ),
-        param(
+        pytest.param(
             partial(lose_on_receive_error, error=TimeoutError()),
             "TimeoutError on receive",
             id="receive-timeout",
         ),
-        param(
+        pytest.param(
             partial(lose_on_send_error, error=ConnectionResetError("lost")),
             "ConnectionResetError on send",
             id="send-error",
         ),
-        param(
+        pytest.param(
             partial(lose_on_send_error, error=TimeoutError()),
             "TimeoutError on send",
             id="send-timeout",
@@ -984,8 +1005,10 @@ async def test_handle_requests_keeps_running_after_the_connection_is_lost(
 @pytest.mark.parametrize(
     ("loop", "last_log"),
     [
-        param("process_buffers", "Buffer processing finished", id="process-buffers"),
-        param(
+        pytest.param(
+            "process_buffers", "Buffer processing finished", id="process-buffers"
+        ),
+        pytest.param(
             "handle_requests",
             "Requests from the panel are not handled anymore",
             id="handle-requests",

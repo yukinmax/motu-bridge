@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from pytest import param
 
 from settings import Settings
 
@@ -53,24 +52,24 @@ def test_example_config_loads(monkeypatch):
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        param("motu_port", 0, id="port-zero"),
-        param("panel_port", 65536, id="port-too-high"),
-        param("log_level", "LOUD", id="unknown-log-level"),
-        param("motu_retry_interval", -1, id="negative-interval"),
-        param("motu_refresh_timeout", -1, id="negative-timeout"),
-        param("motu_refresh_retries", -2, id="retries-below-minus-one"),
-        param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
-        param(
+        pytest.param("motu_port", 0, id="port-zero"),
+        pytest.param("panel_port", 65536, id="port-too-high"),
+        pytest.param("log_level", "LOUD", id="unknown-log-level"),
+        pytest.param("motu_retry_interval", -1, id="negative-interval"),
+        pytest.param("motu_refresh_timeout", -1, id="negative-timeout"),
+        pytest.param("motu_refresh_retries", -2, id="retries-below-minus-one"),
+        pytest.param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
+        pytest.param(
             "panel_connect_retry_min_interval",
             0,
             id="panel-connect-retry-min-interval-zero",
         ),
-        param(
+        pytest.param(
             "panel_connect_retry_min_interval",
             0.5,
             id="panel-connect-retry-min-interval-below-one-second",
         ),
-        param(
+        pytest.param(
             "panel_connect_retry_max_interval",
             9,
             id="panel-connect-retry-max-interval-below-the-interval",
@@ -118,9 +117,9 @@ def test_environment_overrides_the_config_file(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "key",
     [
-        param("no_such_setting", id="unknown"),
-        param("panel_connect_retries", id="retired-panel-connect-retries"),
-        param(
+        pytest.param("no_such_setting", id="unknown"),
+        pytest.param("panel_connect_retries", id="retired-panel-connect-retries"),
+        pytest.param(
             "panel_connect_retry_interval",
             id="renamed-panel-connect-retry-interval",
         ),
