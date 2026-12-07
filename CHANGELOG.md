@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1](https://github.com/yukinmax/motu-bridge/compare/v0.10.0...v0.10.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* Abort the transport when a graceful close fails ([#60](https://github.com/yukinmax/motu-bridge/issues/60)) ([2410b09](https://github.com/yukinmax/motu-bridge/commit/2410b09206351bffb187bc8cad89f712cc0a8387))
+* End a request when the http client closes mid-retry ([#65](https://github.com/yukinmax/motu-bridge/issues/65)) ([d425795](https://github.com/yukinmax/motu-bridge/commit/d425795ee39b4c7b9ada39f7dceb01bda18d9169))
+
 ## [0.10.0](https://github.com/yukinmax/motu-bridge/compare/v0.9.0...v0.10.0) (2026-12-05)
 
 
