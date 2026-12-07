@@ -439,7 +439,7 @@ def fail_close() -> None:
     ],
 )
 async def test_disconnecting_goes_on_when_the_graceful_close_fails(
-    panel_server, panel_client, monkeypatch, caplog, method, replacement, cause
+    panel_client, monkeypatch, caplog, method, replacement, cause
 ):
     """A close that fails or does not finish within _CLOSE_TIMEOUT is logged as
     one warning that names the cause, and does not keep disconnect() from
@@ -508,9 +508,9 @@ async def test_available_hwcids_lists_each_id_once(panel):
         ),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_reported_available_hwcids_leave_out_ids_awaiting_the_report(
     ready_panel,
-    short_availability_report_settle_delay,
     reported_map_lines,
     unreported_map_lines,
     hwcids,
@@ -541,9 +541,8 @@ def test_available_hwcid_of_a_map_value(map_value, hwcid):
 # ---------------------------------------------------------------------------
 
 
-async def test_a_connection_reports_its_whole_map_once(
-    connected_panel, recorder, short_availability_report_settle_delay
-):
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_connection_reports_its_whole_map_once(connected_panel, recorder):
     """The lines arrive one at a time, in more than one turn of the event loop."""
     await handle_raw_panel_lines_one_per_turn(
         connected_panel, *RAW_PANEL_SESSION_START_LINES
@@ -552,9 +551,8 @@ async def test_a_connection_reports_its_whole_map_once(
     assert recorder.changes == [map_change(1, 2)]
 
 
-async def test_a_wake_up_reports_its_whole_map_once(
-    ready_panel, recorder, short_availability_report_settle_delay
-):
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_wake_up_reports_its_whole_map_once(ready_panel, recorder):
     await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
     recorder.changes.clear()
@@ -569,9 +567,8 @@ async def test_a_wake_up_reports_its_whole_map_once(
     assert recorder.changes == [map_change(1, 2)]
 
 
-async def test_a_late_control_is_reported_on_its_own(
-    ready_panel, recorder, short_availability_report_settle_delay
-):
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_late_control_is_reported_on_its_own(ready_panel, recorder):
     await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
     await handle_raw_panel_lines(ready_panel, "map=2:0")
@@ -594,10 +591,10 @@ async def test_a_late_control_is_reported_on_its_own(
         param(["map=1:1"], "map=1:7", {7}, id="remapped"),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_which_map_lines_report_a_control(
     ready_panel,
     recorder,
-    short_availability_report_settle_delay,
     before,
     line,
     reported_hwcids,
@@ -612,9 +609,8 @@ async def test_which_map_lines_report_a_control(
     )
 
 
-async def test_a_control_is_held_until_the_panel_is_ready(
-    connected_panel, recorder, short_availability_report_settle_delay
-):
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_control_is_held_until_the_panel_is_ready(connected_panel, recorder):
     """The map is complete and has been quiet for longer than the delay, and
     the panel still waits for its model and topology."""
     await handle_raw_panel_lines(connected_panel, *RAW_PANEL_MAP_LINES)
@@ -640,10 +636,10 @@ async def test_a_control_is_held_until_the_panel_is_ready(
         ),
     ],
 )
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_disconnecting_cancels_the_pending_report(
     connected_panel,
     recorder,
-    short_availability_report_settle_delay,
     session_start_lines,
 ):
     await handle_raw_panel_lines(connected_panel, *session_start_lines, "map=1:1")
@@ -662,8 +658,9 @@ async def test_disconnecting_cancels_the_pending_report(
     )
 
 
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_a_failing_handler_is_logged_and_the_next_report_is_made(
-    ready_panel, recorder, short_availability_report_settle_delay, caplog
+    ready_panel, recorder, caplog
 ):
     failing = AsyncMock()
     failing.on_change.side_effect = RuntimeError("boom")
@@ -841,21 +838,21 @@ async def test_an_unusable_line_is_dropped(panel_client, caplog, line, warning):
     assert [r.getMessage() for r in caplog.records] == [warning]
 
 
-async def lose_on_receive_eof(panel_server, panel, monkeypatch) -> None:
+async def lose_on_receive_eof(panel_server, panel, _monkeypatch) -> None:
     """The panel hangs up, and receive() reads the end of the stream."""
     panel_server.hang_up()
     assert await panel.receive() is None
 
 
 async def lose_on_receive_error(
-    panel_server, panel, monkeypatch, *, error: BaseException
+    _panel_server, panel, monkeypatch, *, error: BaseException
 ) -> None:
     monkeypatch.setattr(panel._reader, "readline", AsyncMock(side_effect=error))
     assert await panel.receive() is None
 
 
 async def lose_on_send_error(
-    panel_server, panel, monkeypatch, *, error: BaseException
+    _panel_server, panel, monkeypatch, *, error: BaseException
 ) -> None:
     monkeypatch.setattr(panel._writer, "drain", AsyncMock(side_effect=error))
     assert await panel.send(panel.cmd_wakeup()) is False
@@ -962,7 +959,7 @@ async def test_connect_raises_when_the_panel_is_unreachable(panel_settings, capl
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     panel = raw_panel.RawPanel(**{**panel_settings, "host": "127.0.0.1", "port": port})
-    with pytest.raises(OSError):
+    with pytest.raises(ConnectionRefusedError):
         await panel.connect()
     assert not panel.connected
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

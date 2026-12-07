@@ -14,14 +14,20 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 if TYPE_CHECKING:
     import raw_panel
 
 import mixer
 import motu
-from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS, FEED_PANEL_MAP
+from feeds import (
+    FEED_DATASTORE,
+    FEED_METERS,
+    FEED_PANEL_EVENTS,
+    FEED_PANEL_MAP,
+    ChangeHandler,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +240,7 @@ class FeedbackMap(_Map):
         return cls(out)
 
 
-class MotuController:
+class MotuController(ChangeHandler):
     """Panel HWC → MOTU mixer, through the shared MixerService."""
 
     def __init__(self, control_map: ControlMap, service: mixer.MixerService) -> None:
@@ -268,12 +274,13 @@ class MotuController:
         except mixer.MixerError as e:
             logger.warning("Unable to set path %s to %s: %s", path, value, e)
 
-    async def _toggle(self, path: str) -> None:
+    async def _toggle(self, path: str, *, origin: str | None = None) -> None:
         try:
-            await self._mixer.toggle(path)
+            await self._mixer.toggle(path, origin=origin)
         except mixer.MixerError as e:
             logger.warning("Unable to toggle path %s: %s", path, e)
 
+    @override
     async def on_change(
         self, data: dict, *, feed: str, origin: str | None = None
     ) -> None:
@@ -329,17 +336,17 @@ class MotuController:
     async def _handle_mute(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
         if v != "Down":
             return
-        await self._toggle(cfg.path)
+        await self._toggle(cfg.path, origin=str(hwcid))
 
     async def _handle_solo(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
         if v != "Down":
             return
         override = self._read(OVERRIDE_PATH)
         if override is not None and override != OVERRIDE_DISABLED:
-            await self._write(cfg.path, True)
+            await self._write(cfg.path, True, origin=str(hwcid))
         else:
-            await self._toggle(cfg.path)
-        await self._write(OVERRIDE_PATH, OVERRIDE_DISABLED)
+            await self._toggle(cfg.path, origin=str(hwcid))
+        await self._write(OVERRIDE_PATH, OVERRIDE_DISABLED, origin=str(hwcid))
 
     async def _handle_override(
         self, cfg: BindingConfig, v: str, hwcid: str | int
@@ -356,10 +363,10 @@ class MotuController:
             value = OVERRIDE_DISABLED
         else:
             value = cfg.override_value
-        await self._write(cfg.path, value)
+        await self._write(cfg.path, value, origin=str(hwcid))
 
 
-class PanelController:
+class PanelController(ChangeHandler):
     """MOTU → panel feedback.
 
     Reads the datastore and meters, and sends feedback to the panel.
@@ -384,6 +391,8 @@ class PanelController:
         self._meter_multipliers: dict[int, float] = {}
         self._silent_meters: set[int] = set()
         self._last_peaks = None
+        # The feedback handlers share one signature, so some ignore echo or init
+        # (ARG002), until per-kind feedback classes share one interface
         self._kind_handlers = {
             "button": self._handle_button,
             "fader": self._handle_fader,
@@ -406,6 +415,7 @@ class PanelController:
             if multiplier is not None:
                 self._meter_multipliers[target.hwcid] = multiplier
 
+    @override
     async def on_change(
         self, data: dict, *, feed: str, origin: str | None = None
     ) -> None:
@@ -481,7 +491,7 @@ class PanelController:
         target: FeedbackTarget,
         value: Any,
         *,
-        echo: bool = False,
+        echo: bool = False,  # noqa: ARG002
         init: bool = False,
     ) -> dict:
         active = (value == target.value) if target.value is not None else bool(value)
@@ -531,8 +541,8 @@ class PanelController:
         target: FeedbackTarget,
         value: Any,
         *,
-        echo: bool = False,
-        init: bool = False,
+        echo: bool = False,  # noqa: ARG002
+        init: bool = False,  # noqa: ARG002
     ) -> dict:
         txt = target.text or {}
         return self._panel.hwc_text(

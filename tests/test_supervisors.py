@@ -242,7 +242,7 @@ def reply_with_the_session_start(panel_server, panel) -> None:
     panel_server.script[panel_info_line] = RAW_PANEL_SESSION_START_LINES
 
 
-async def wait_until_ready(panel, monkeypatch) -> None:
+async def wait_until_ready(panel, _monkeypatch) -> None:
     await panel.wait_ready()
 
 

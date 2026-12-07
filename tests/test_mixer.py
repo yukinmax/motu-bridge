@@ -130,8 +130,8 @@ def test_scale_rejects_invalid_number(scale, number):
 
 @pytest.mark.parametrize(
     "scale",
-    (mixer.LINEAR_SCALE, binding.FADER_TAPER_SCALE),
-    ids=(mixer.LINEAR_SCALE_NAME, binding.FADER_SCALE_NAME),
+    [mixer.LINEAR_SCALE, binding.FADER_TAPER_SCALE],
+    ids=[mixer.LINEAR_SCALE_NAME, binding.FADER_SCALE_NAME],
 )
 def test_scale_rejects_minus_inf(scale):
     """-inf is silence only on the db scale."""

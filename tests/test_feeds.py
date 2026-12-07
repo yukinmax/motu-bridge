@@ -1,15 +1,18 @@
 """Which handlers of a change source get a change, and in what order."""
 
+from typing import override
+
 import pytest
 from pytest import param
 
 from fakes import RecordingHandler
-from feeds import ChangeHandlers
+from feeds import ChangeHandler, ChangeHandlers
 
 
-class FailingHandler:
+class FailingHandler(ChangeHandler):
     """A handler whose on_change raises."""
 
+    @override
     async def on_change(self, data: dict, *, feed: str, origin=None) -> None:
         raise RuntimeError("boom")
 
