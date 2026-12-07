@@ -1,26 +1,39 @@
-# open-pull-requests-limit: 0 turns off version-update PRs; security updates still open.
+# Security updates still open when the version-update limit is reached.
 version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     commit-message:
-      prefix: "fix(deps)"
+      prefix: "chore(deps)"
+    groups:
+      uv-production:
+        dependency-type: "production"
+      uv-development:
+        dependency-type: "development"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     commit-message:
-      prefix: "fix(deps)"
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
     commit-message:
-      prefix: "fix(deps)"
+      prefix: "chore(deps)"
+    groups:
+      docker:
+        patterns:
+          - "*"
