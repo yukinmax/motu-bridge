@@ -40,7 +40,7 @@ The maintainer may edit the title and description before merging.
 
 Pull requests don't change the version. Releases are handled by [release-please](https://github.com/googleapis/release-please), which bumps the version and writes [CHANGELOG.md](CHANGELOG.md) from the merged titles and descriptions.
 
-Dependabot version-update pull requests use a `chore(deps):` title, or `ci(deps):` for GitHub Actions, so they follow this convention and stay out of the changelog. Retitle a security-update pull request to `fix(deps):` before merging so it appears in the changelog.
+Dependabot version-update pull requests use a `chore(deps):` title, or `ci(deps):` for GitHub Actions, so they follow this convention and stay out of the changelog. Retitle a security-update pull request to `fix(deps):` before merging so it appears in the changelog. Python minor and major Docker image updates are ignored so the builder and runner stay on the same Python version; bump both images together by hand.
 
 ## Security issues
 
