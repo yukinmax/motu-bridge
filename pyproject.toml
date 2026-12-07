@@ -43,10 +43,6 @@ select = [
     "ARG",
     "S",
 ]
-ignore = [
-    # The tests import param by name, which keeps a parametrize table short
-    "PT013",
-]
 
 [tool.ruff.lint.per-file-ignores]
 # The tests use assert

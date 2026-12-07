@@ -6,7 +6,6 @@ from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
-from pytest import param
 
 from fakes import FailingDrain, FakeSupervisedPanel, PanelAttempt
 from helpers import (
@@ -58,7 +57,7 @@ def supervisor_failure_logs(
 @pytest.mark.parametrize(
     ("script", "delays"),
     [
-        param(
+        pytest.param(
             [REFUSED] * 4,
             [
                 SUPERVISOR_MIN_RETRY_INTERVAL,
@@ -68,12 +67,12 @@ def supervisor_failure_logs(
             ],
             id="refused-attempts-double-the-delay-up-to-the-max",
         ),
-        param(
+        pytest.param(
             [LOST_WHEN_READY, LOST_WHEN_READY],
             [],
             id="connections-lost-when-ready-are-retried-at-once",
         ),
-        param(
+        pytest.param(
             [REFUSED, REFUSED, LOST_WHEN_READY, REFUSED],
             [
                 SUPERVISOR_MIN_RETRY_INTERVAL,
@@ -82,7 +81,7 @@ def supervisor_failure_logs(
             ],
             id="a-ready-connection-starts-the-delay-over",
         ),
-        param(
+        pytest.param(
             [REQUESTS_LOOP_RAISES_WHEN_READY] * 3,
             [
                 SUPERVISOR_MIN_RETRY_INTERVAL,
@@ -91,7 +90,7 @@ def supervisor_failure_logs(
             ],
             id="a-loop-ending-when-ready-keeps-backing-off",
         ),
-        param(
+        pytest.param(
             [REFUSED, LOST_BEFORE_READY, LOST_BEFORE_READY],
             [
                 SUPERVISOR_MIN_RETRY_INTERVAL,
@@ -100,7 +99,7 @@ def supervisor_failure_logs(
             ],
             id="connections-lost-before-ready-keep-backing-off",
         ),
-        param(
+        pytest.param(
             [CONNECT_RAISES_UNEXPECTEDLY, REFUSED],
             [SUPERVISOR_MIN_RETRY_INTERVAL, 2 * SUPERVISOR_MIN_RETRY_INTERVAL],
             id="an-unexpected-connect-error-backs-off",
@@ -122,7 +121,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
 @pytest.mark.parametrize(
     ("attempt", "logged", "cancelled_loops"),
     [
-        param(
+        pytest.param(
             REFUSED,
             [
                 (
@@ -135,7 +134,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
             set(),
             id="connect-refused",
         ),
-        param(
+        pytest.param(
             CONNECT_RAISES_UNEXPECTEDLY,
             [
                 (
@@ -147,7 +146,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
             set(),
             id="connect-raises-unexpectedly",
         ),
-        param(
+        pytest.param(
             REQUESTS_LOOP_RAISES,
             [
                 (
@@ -159,7 +158,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
             {"process_buffers"},
             id="requests-loop-raises",
         ),
-        param(
+        pytest.param(
             BUFFERS_LOOP_RETURNS,
             [
                 (
@@ -171,7 +170,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
             {"handle_requests"},
             id="buffers-loop-returns",
         ),
-        param(
+        pytest.param(
             LOST_WHEN_READY,
             [],
             {"handle_requests", "process_buffers"},
@@ -200,13 +199,13 @@ async def test_an_attempt_ends_in_a_disconnect_and_a_reconnect(
 @pytest.mark.parametrize(
     ("script", "wait", "cancelled_loops"),
     [
-        param(
+        pytest.param(
             [STAYS_CONNECTED],
             lambda panel: panel.wait_ready(),
             {"handle_requests", "process_buffers"},
             id="cancelled-while-connected",
         ),
-        param(
+        pytest.param(
             [],
             lambda panel: panel.wait_until_script_used_up(),
             set(),
@@ -264,9 +263,9 @@ async def wait_until_initialize_stalls(panel, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("failing_sends", "hang_up"),
     [
-        param(0, True, id="panel-hangs-up"),
-        param(1, False, id="send-fails"),
-        param(3, True, id="sends-fail-and-panel-hangs-up-at-once"),
+        pytest.param(0, True, id="panel-hangs-up"),
+        pytest.param(1, False, id="send-fails"),
+        pytest.param(3, True, id="sends-fail-and-panel-hangs-up-at-once"),
     ],
 )
 async def test_a_lost_connection_is_closed_once_and_reconnected(
@@ -295,8 +294,8 @@ async def test_a_lost_connection_is_closed_once_and_reconnected(
 @pytest.mark.parametrize(
     "wait",
     [
-        param(wait_until_ready, id="cancelled-while-ready"),
-        param(wait_until_initialize_stalls, id="cancelled-while-initializing"),
+        pytest.param(wait_until_ready, id="cancelled-while-ready"),
+        pytest.param(wait_until_initialize_stalls, id="cancelled-while-initializing"),
     ],
 )
 async def test_cancelling_the_supervisor_closes_the_connection(

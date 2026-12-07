@@ -5,7 +5,6 @@ import logging
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from pytest import param
 
 import motu
 from fakes import RecordingHandler
@@ -50,11 +49,11 @@ def meters(http, recorder) -> motu.Meters:
 @pytest.mark.parametrize(
     ("old", "new", "diff"),
     [
-        param(
+        pytest.param(
             {"a": 1, "b": 2}, {"a": 1, "b": 3, "c": 4}, {"b": 3, "c": 4}, id="changed"
         ),
-        param({"a": 1, "b": 2}, {"a": 1}, {}, id="unchanged"),
-        param({}, {"a": 1}, {"a": 1}, id="new"),
+        pytest.param({"a": 1, "b": 2}, {"a": 1}, {}, id="unchanged"),
+        pytest.param({}, {"a": 1}, {"a": 1}, id="new"),
     ],
 )
 def test_dict_diff(old, new, diff):
@@ -69,10 +68,14 @@ def test_dict_diff(old, new, diff):
 @pytest.mark.parametrize(
     ("statuses", "result", "etags_sent"),
     [
-        param([200], _ok({"a": 1}, "7"), ["5"], id="ok"),
-        param([304], motu._HttpResult(304, "Not Modified", "7"), ["5"], id="304"),
-        param([500, 200], _ok({"a": 1}, "7"), ["5", None], id="retry-drops-etag"),
-        param([500, 500], None, ["5", None], id="gives-up"),
+        pytest.param([200], _ok({"a": 1}, "7"), ["5"], id="ok"),
+        pytest.param(
+            [304], motu._HttpResult(304, "Not Modified", "7"), ["5"], id="304"
+        ),
+        pytest.param(
+            [500, 200], _ok({"a": 1}, "7"), ["5", None], id="retry-drops-etag"
+        ),
+        pytest.param([500, 500], None, ["5", None], id="gives-up"),
     ],
 )
 async def test_http_client_request(statuses, result, etags_sent):
@@ -145,9 +148,11 @@ async def _refresh_meters(meters, http) -> None:
 @pytest.mark.parametrize(
     ("source", "change", "feed"),
     [
-        param("datastore", _set_in_datastore, "datastore", id="datastore-set"),
-        param("datastore", _refresh_datastore, "datastore", id="datastore-refresh"),
-        param("meters", _refresh_meters, "meters", id="meters-refresh"),
+        pytest.param("datastore", _set_in_datastore, "datastore", id="datastore-set"),
+        pytest.param(
+            "datastore", _refresh_datastore, "datastore", id="datastore-refresh"
+        ),
+        pytest.param("meters", _refresh_meters, "meters", id="meters-refresh"),
     ],
 )
 async def test_a_second_change_handler_gets_the_change(
@@ -185,15 +190,15 @@ async def test_datastore_set_patches_and_notifies(datastore, http, recorder):
 @pytest.mark.parametrize(
     ("value", "stored"),
     [
-        param(0.1, 0.1, id="float32-rounds-back"),
-        param(27.000161, 27.00016, id="float32-step"),
-        param(0.562341, 0.562341, id="level"),
-        param(3.981072, 3.981072, id="level-max"),
-        param(4e-7, 0.0, id="below-resolution"),
-        param(-1, -1, id="int-unchanged"),
-        param(True, True, id="bool-unchanged"),
-        param("1:0", "1:0", id="string-unchanged"),
-        param(1e39, 1e39, id="beyond-float32"),
+        pytest.param(0.1, 0.1, id="float32-rounds-back"),
+        pytest.param(27.000161, 27.00016, id="float32-step"),
+        pytest.param(0.562341, 0.562341, id="level"),
+        pytest.param(3.981072, 3.981072, id="level-max"),
+        pytest.param(4e-7, 0.0, id="below-resolution"),
+        pytest.param(-1, -1, id="int-unchanged"),
+        pytest.param(True, True, id="bool-unchanged"),
+        pytest.param("1:0", "1:0", id="string-unchanged"),
+        pytest.param(1e39, 1e39, id="beyond-float32"),
     ],
 )
 def test_device_value(value, stored):
@@ -262,10 +267,10 @@ def test_meters_previous_levels_wrap(meters):
 @pytest.mark.parametrize(
     ("data", "idle"),
     [
-        param({}, False, id="no-peaks"),
-        param({f"{METER_PATH}/peaks": []}, False, id="empty"),
-        param({f"{METER_PATH}/peaks": [0, 0]}, True, id="silent"),
-        param({f"{METER_PATH}/peaks": [0, 3]}, False, id="signal"),
+        pytest.param({}, False, id="no-peaks"),
+        pytest.param({f"{METER_PATH}/peaks": []}, False, id="empty"),
+        pytest.param({f"{METER_PATH}/peaks": [0, 0]}, True, id="silent"),
+        pytest.param({f"{METER_PATH}/peaks": [0, 3]}, False, id="signal"),
     ],
 )
 def test_meters_idle(meters, data, idle):

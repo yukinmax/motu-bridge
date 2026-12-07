@@ -5,7 +5,6 @@ import logging
 import math
 
 import pytest
-from pytest import param
 
 import binding
 import motu
@@ -93,14 +92,14 @@ CONTROLS = {
 @pytest.mark.parametrize(
     ("taper", "position", "db"),
     [
-        param(binding.FADER_TAPER, 0, -math.inf, id="fader-silence"),
-        param(binding.FADER_TAPER, 1, -120, id="fader-1"),
-        param(binding.FADER_TAPER, 5, -60, id="fader-5"),
-        param(binding.FADER_TAPER, 125, -30, id="fader-125"),
-        param(binding.FADER_TAPER, 1000, 12, id="fader-top"),
-        param(binding.METER_TAPER, 0, -math.inf, id="meter-silence"),
-        param(binding.METER_TAPER, 1, -60, id="meter-1"),
-        param(binding.METER_TAPER, 1000, 12, id="meter-top"),
+        pytest.param(binding.FADER_TAPER, 0, -math.inf, id="fader-silence"),
+        pytest.param(binding.FADER_TAPER, 1, -120, id="fader-1"),
+        pytest.param(binding.FADER_TAPER, 5, -60, id="fader-5"),
+        pytest.param(binding.FADER_TAPER, 125, -30, id="fader-125"),
+        pytest.param(binding.FADER_TAPER, 1000, 12, id="fader-top"),
+        pytest.param(binding.METER_TAPER, 0, -math.inf, id="meter-silence"),
+        pytest.param(binding.METER_TAPER, 1, -60, id="meter-1"),
+        pytest.param(binding.METER_TAPER, 1000, 12, id="meter-top"),
     ],
 )
 def test_taper_points(taper, position, db):
@@ -111,10 +110,10 @@ def test_taper_points(taper, position, db):
 @pytest.mark.parametrize(
     ("method", "value", "result"),
     [
-        param("to_db", -50, -math.inf, id="to-db-below"),
-        param("to_db", 5000, 12, id="to-db-above"),
-        param("from_db", -200, 0, id="from-db-below"),
-        param("from_db", 40, 1000, id="from-db-above"),
+        pytest.param("to_db", -50, -math.inf, id="to-db-below"),
+        pytest.param("to_db", 5000, 12, id="to-db-above"),
+        pytest.param("from_db", -200, 0, id="from-db-below"),
+        pytest.param("from_db", 40, 1000, id="from-db-above"),
     ],
 )
 def test_taper_clamps(method, value, result):
@@ -136,10 +135,10 @@ def test_taper_round_trip():
 @pytest.mark.parametrize(
     ("path", "role"),
     [
-        param(SEND_PATH, "send", id="send"),
-        param("mix/main/0/matrix/fader", "send", id="fader"),
-        param(MUTE_PATH, "mute", id="mute"),
-        param(OVERRIDE_PATH, "override", id="override"),
+        pytest.param(SEND_PATH, "send", id="send"),
+        pytest.param("mix/main/0/matrix/fader", "send", id="fader"),
+        pytest.param(MUTE_PATH, "mute", id="mute"),
+        pytest.param(OVERRIDE_PATH, "override", id="override"),
     ],
 )
 def test_role_from_path(path, role):
@@ -149,12 +148,12 @@ def test_role_from_path(path, role):
 @pytest.mark.parametrize(
     ("name", "kind"),
     [
-        param("button", "button", id="button"),
-        param("button2", "button", id="numbered-button"),
-        param("fader", "fader", id="fader"),
-        param("display", "display", id="display"),
-        param("display3", "meter", id="meter"),
-        param("knob", "unknown", id="unknown"),
+        pytest.param("button", "button", id="button"),
+        pytest.param("button2", "button", id="numbered-button"),
+        pytest.param("fader", "fader", id="fader"),
+        pytest.param("display", "display", id="display"),
+        pytest.param("display3", "meter", id="meter"),
+        pytest.param("knob", "unknown", id="unknown"),
     ],
 )
 def test_kind_from_name(name, kind):
@@ -280,7 +279,7 @@ def _mono_meter_display(hwcid: int) -> dict:
 @pytest.mark.parametrize(
     ("initial", "events", "stored", "feedback"),
     [
-        param(
+        pytest.param(
             {},
             [(FADER_HWC, "600")],
             # 600 is -30 + 42 * 475 / 875 = -7.2 dB.
@@ -288,14 +287,14 @@ def _mono_meter_display(hwcid: int) -> dict:
             [(DISPLAY_HWC, "text", " -7.2")],
             id="fader-move-suppresses-its-echo",
         ),
-        param(
+        pytest.param(
             {},
             [(TOGGLED_LEVEL_HWC, "Down")],
             {SEND_PATH: MINUS_5_DB},
             [(FADER_HWC, "fader", FADER_MINUS_5_DB), (DISPLAY_HWC, "text", " -5.0")],
             id="toggled-level-sets-default",
         ),
-        param(
+        pytest.param(
             {},
             [(TOGGLED_LEVEL_HWC, "Down"), (TOGGLED_LEVEL_HWC, "Down")],
             {SEND_PATH: 1.0},
@@ -307,7 +306,7 @@ def _mono_meter_display(hwcid: int) -> dict:
             ],
             id="toggled-level-again-sets-unity",
         ),
-        param(
+        pytest.param(
             {},
             [(FADER_HWC, "600"), (TOGGLED_LEVEL_HWC, "Down")],
             {SEND_PATH: MINUS_5_DB},
@@ -318,66 +317,66 @@ def _mono_meter_display(hwcid: int) -> dict:
             ],
             id="toggled-level-after-fader-move-sends-fader-position",
         ),
-        param(
+        pytest.param(
             {},
             [(LOUD_TOGGLED_LEVEL_HWC, "Down")],
             {SEND_PATH: PLUS_12_DB},
             [(FADER_HWC, "fader", FADER_TOP), (DISPLAY_HWC, "text", " 12.0")],
             id="toggled-level-default-capped-at-plus-12",
         ),
-        param({}, [("99", "Down")], {SEND_PATH: 1.0}, [], id="unmapped"),
-        param({}, [(TOGGLED_LEVEL_HWC, "Up")], {SEND_PATH: 1.0}, [], id="up"),
-        param(
+        pytest.param({}, [("99", "Down")], {SEND_PATH: 1.0}, [], id="unmapped"),
+        pytest.param({}, [(TOGGLED_LEVEL_HWC, "Up")], {SEND_PATH: 1.0}, [], id="up"),
+        pytest.param(
             {},
             [(MUTE_BUTTON_HWC, "Down")],
             {MUTE_PATH: 1.0},
             [(MUTE_BUTTON_HWC, "mode", 4)],
             id="mute",
         ),
-        param(
+        pytest.param(
             {},
             [(MUTE_BUTTON_HWC, "Down"), (MUTE_BUTTON_HWC, "Down")],
             {MUTE_PATH: 0.0},
             [(MUTE_BUTTON_HWC, "mode", 4), (MUTE_BUTTON_HWC, "mode", 0)],
             id="mute-again-unmutes",
         ),
-        param({}, [(MUTE_BUTTON_HWC, "Up")], {MUTE_PATH: 0.0}, [], id="mute-up"),
-        param(
+        pytest.param({}, [(MUTE_BUTTON_HWC, "Up")], {MUTE_PATH: 0.0}, [], id="mute-up"),
+        pytest.param(
             {},
             [(SOLO_BUTTON_HWC, "Down")],
             {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
             [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-ends-override",
         ),
-        param(
+        pytest.param(
             {SOLO_PATH: 1.0},
             [(SOLO_BUTTON_HWC, "Down")],
             {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
             [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-during-override-stays-on",
         ),
-        param(
+        pytest.param(
             {SOLO_PATH: 1.0, OVERRIDE_PATH: -1.0},
             [(SOLO_BUTTON_HWC, "Down")],
             {SOLO_PATH: 0.0, OVERRIDE_PATH: -1.0},
             [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="solo-toggles-without-override",
         ),
-        param(
+        pytest.param(
             {},
             [(OVERRIDE_BUTTON_HWC, "Down")],
             {OVERRIDE_PATH: -1.0},
             [(OVERRIDE_BUTTON_HWC, "mode", 0)],
             id="override-off",
         ),
-        param(
+        pytest.param(
             {OVERRIDE_PATH: -1.0},
             [(OVERRIDE_BUTTON_HWC, "Down")],
             {OVERRIDE_PATH: 1024.0},
             [(OVERRIDE_BUTTON_HWC, "mode", 4)],
             id="override-on",
         ),
-        param(
+        pytest.param(
             {},
             [(OTHER_OVERRIDE_BUTTON_HWC, "Down")],
             {OVERRIDE_PATH: 1025.0},
@@ -406,9 +405,9 @@ async def test_motu_controller_feedback(
 @pytest.mark.parametrize(
     ("hwcid", "value", "warning"),
     [
-        param(FADER_HWC, "600", "Unable to set path", id="fader"),
-        param(MUTE_BUTTON_HWC, "Down", "Unable to toggle path", id="toggle"),
-        param(OVERRIDE_BUTTON_HWC, "Down", "Unable to set path", id="override"),
+        pytest.param(FADER_HWC, "600", "Unable to set path", id="fader"),
+        pytest.param(MUTE_BUTTON_HWC, "Down", "Unable to toggle path", id="toggle"),
+        pytest.param(OVERRIDE_BUTTON_HWC, "Down", "Unable to set path", id="override"),
     ],
 )
 async def test_motu_controller_logs_rejected_writes(
@@ -426,10 +425,10 @@ async def test_motu_controller_logs_rejected_writes(
 @pytest.mark.parametrize(
     ("hwcid", "value", "warning"),
     [
-        param(
+        pytest.param(
             TOGGLED_LEVEL_HWC, "Down", "Unable to read path", id="toggled-level-read"
         ),
-        param(FADER_HWC, "600", "Unable to set path", id="fader-write"),
+        pytest.param(FADER_HWC, "600", "Unable to set path", id="fader-write"),
     ],
 )
 async def test_motu_controller_logs_unknown_paths(
@@ -446,25 +445,25 @@ async def test_motu_controller_logs_unknown_paths(
 @pytest.mark.parametrize(
     ("pre_fader", "initial", "meter"),
     [
-        param(
+        pytest.param(
             True,
             {MUTE_PATH: 1.0},
             {"data1": METER_UNITY, "peak1": METER_UNITY},
             id="pre-fader-ignores-mute",
         ),
-        param(
+        pytest.param(
             False,
             {},
             {"data1": METER_UNITY, "peak1": METER_UNITY},
             id="post-fader-unity",
         ),
-        param(
+        pytest.param(
             False,
             {SEND_PATH: 0.5},
             {"data1": METER_MINUS_6_DB, "peak1": METER_MINUS_6_DB},
             id="post-fader-scaled",
         ),
-        param(False, {MUTE_PATH: 1.0}, {}, id="post-fader-muted"),
+        pytest.param(False, {MUTE_PATH: 1.0}, {}, id="post-fader-muted"),
     ],
 )
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
@@ -515,7 +514,7 @@ async def test_panel_controller_meters(
 @pytest.mark.parametrize(
     ("hwcids", "feedback", "meters", "warns", "logged"),
     [
-        param(
+        pytest.param(
             {*ALL_CONTROLS, METER_HWC, OTHER_METER_HWC, MISSING_PATH_HWC},
             [
                 (FADER_HWC, "fader", FADER_UNITY),
@@ -529,7 +528,7 @@ async def test_panel_controller_meters(
             sorted([*ALL_CONTROLS, METER_HWC, OTHER_METER_HWC]),
             id="all-controls",
         ),
-        param(
+        pytest.param(
             {FADER_HWC},
             [(FADER_HWC, "fader", FADER_UNITY), (FADER_HWC, "mode", 4)],
             [],
@@ -537,7 +536,7 @@ async def test_panel_controller_meters(
             [FADER_HWC],
             id="a-fader",
         ),
-        param(
+        pytest.param(
             {MUTE_BUTTON_HWC},
             [(MUTE_BUTTON_HWC, "mode", 0)],
             [],
@@ -545,9 +544,11 @@ async def test_panel_controller_meters(
             [MUTE_BUTTON_HWC],
             id="a-button",
         ),
-        param({METER_HWC}, [], [METER_HWC], False, [METER_HWC], id="a-meter"),
-        param({MISSING_PATH_HWC}, [], [], True, [], id="path-the-datastore-lacks"),
-        param({500}, [], [], False, [], id="control-without-feedback"),
+        pytest.param({METER_HWC}, [], [METER_HWC], False, [METER_HWC], id="a-meter"),
+        pytest.param(
+            {MISSING_PATH_HWC}, [], [], True, [], id="path-the-datastore-lacks"
+        ),
+        pytest.param({500}, [], [], False, [], id="control-without-feedback"),
     ],
 )
 async def test_panel_controller_resends_the_feedback_of_the_given_controls(
@@ -592,8 +593,8 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
 @pytest.mark.parametrize(
     ("appeared", "meter_resent"),
     [
-        param({FADER_HWC}, False, id="a-fader"),
-        param({METER_HWC}, True, id="the-meter"),
+        pytest.param({FADER_HWC}, False, id="a-fader"),
+        pytest.param({METER_HWC}, True, id="the-meter"),
     ],
 )
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
@@ -643,7 +644,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
 @pytest.mark.parametrize(
     ("feed", "stored", "change", "hwcid", "wakes", "feedback", "meters"),
     [
-        param(
+        pytest.param(
             FEED_DATASTORE,
             {MUTE_PATH: 1.0},
             {MUTE_PATH: 1.0},
@@ -653,7 +654,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
             [],
             id="datastore",
         ),
-        param(
+        pytest.param(
             FEED_METERS,
             {},
             {
@@ -671,9 +672,9 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
 @pytest.mark.parametrize(
     ("reported_map_lines", "unreported_map_lines"),
     [
-        param([], [], id="not-in-the-map"),
-        param(["map={hwcid}:{hwcid}"], ["map={hwcid}:0"], id="asleep"),
-        param([], ["map={hwcid}:{hwcid}"], id="awaiting-the-report"),
+        pytest.param([], [], id="not-in-the-map"),
+        pytest.param(["map={hwcid}:{hwcid}"], ["map={hwcid}:0"], id="asleep"),
+        pytest.param([], ["map={hwcid}:{hwcid}"], id="awaiting-the-report"),
     ],
 )
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
