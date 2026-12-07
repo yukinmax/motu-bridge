@@ -11,8 +11,10 @@ CI runs these checks on the oldest Python that `requires-python` in `pyproject.t
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest --cov --cov-report=term-missing
 ```
+
+The coverage report lists the lines and branches that the tests miss. CI shows the same table in the run summary, and each run on master updates the coverage badge in the README.
 
 Pull requests also run a dependency review, which fails if the change introduces a high or critical vulnerability. CI also builds the Docker image for linux/amd64, without pushing it.
 
