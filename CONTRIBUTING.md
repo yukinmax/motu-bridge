@@ -14,7 +14,7 @@ uv run ruff format --check .
 uv run pytest --cov --cov-report=term-missing
 ```
 
-The coverage report lists the lines and branches that the tests miss. CI shows the same table in the run summary, and each run on master updates the coverage badge in the README.
+The coverage report lists the lines and branches that the tests miss. CI fails when total branch coverage drops below 90%, shows the same table in the run summary, and each run on master updates the coverage badge in the README.
 
 Pull requests also run a dependency review, which fails if the change introduces a high or critical vulnerability. CI also builds the Docker image for linux/amd64, without pushing it.
 
