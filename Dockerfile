@@ -1,5 +1,5 @@
 # --- Stage 1: Build dependencies ---
-FROM ghcr.io/astral-sh/uv:python3.14-alpine AS builder
+FROM ghcr.io/astral-sh/uv:python3.14-alpine@sha256:e45332f90ff68d9eacd5b165575c484ef339c139597423bf0b455ba08c6cd331 AS builder
 
 # Set working directory and configure environment variables
 WORKDIR /app
@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 
 # --- Stage 2: Final minimal production image ---
-FROM python:3.14-alpine AS runner
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS runner
 
 WORKDIR /app
 
