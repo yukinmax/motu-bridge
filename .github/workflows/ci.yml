@@ -16,6 +16,8 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    outputs:
+      coverage: ${{ steps.coverage.outputs.percent }}
     steps:
       - uses: actions/checkout@v7
 
@@ -39,7 +41,53 @@ jobs:
 
       - run: uv run ruff format --check .
 
-      - run: uv run pytest
+      - run: uv run pytest --cov --cov-report=term-missing
+
+      - id: coverage
+        name: Report the coverage
+        run: |
+          {
+            echo "## Coverage"
+            echo
+            uv run coverage report --format=markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "percent=$(uv run coverage report --format=total)" >> "$GITHUB_OUTPUT"
+
+  # Shields.io shows the badge from coverage.json on the badges branch, a single
+  # commit that each master run replaces, so the branch never grows
+  coverage-badge:
+    needs: checks
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the coverage badge
+        env:
+          COVERAGE: ${{ needs.checks.outputs.coverage }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          percent = int(os.environ["COVERAGE"])
+          color = "brightgreen" if percent >= 90 else "yellow" if percent >= 75 else "red"
+          badge = {
+              "schemaVersion": 1,
+              "label": "coverage",
+              "message": f"{percent}%",
+              "color": color,
+          }
+          with open("coverage.json", "w") as f:
+              json.dump(badge, f)
+          PY
+          git init --quiet --initial-branch=badges
+          git add coverage.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --message "Update the coverage badge"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges
 
   docker:
     runs-on: ubuntu-latest
