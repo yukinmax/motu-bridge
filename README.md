@@ -67,8 +67,9 @@ The application is wired together in `src/api.py`. At startup it opens the share
 │       ├── ci.yml                 CI: ruff, pytest with coverage, the Docker image build and the pull request version check
 │       ├── dependency-review.yml  Dependency review for pull requests
 │       ├── pr-title.yml           Checks pull request titles against the convention in CONTRIBUTING.md
-│       ├── release.yml            release-please release PRs, GitHub Releases and Docker images
-│       └── scorecard.yml          OpenSSF Scorecard analysis, published for the README badge
+│       ├── release.yml            release-please release PRs, GitHub Releases, Docker images and the Trivy scan of each new image
+│       ├── scorecard.yml          OpenSSF Scorecard analysis, published for the README badge
+│       └── trivy.yml              Trivy vulnerability scan of the published image, weekly and after each release
 ├── .dockerignore                  Files kept out of the Docker build context
 ├── .gitignore                     Files kept out of Git
 ├── .release-please-manifest.json  The current released version, kept by release-please

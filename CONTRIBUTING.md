@@ -42,6 +42,8 @@ Pull requests don't change the version. Releases are handled by [release-please]
 
 Dependabot version-update pull requests use a `chore(deps):` title, or `ci(deps):` for GitHub Actions, so they follow this convention and stay out of the changelog. Retitle a security-update pull request to `fix(deps):` before merging so it appears in the changelog. Python minor and major Docker image updates are ignored so the builder and runner stay on the same Python version; bump both images together by hand.
 
+Trivy scans the published image every week and after each release, and lists the fixable high and critical findings in code scanning. A fixable critical finding fails the run. For a finding in the base image, merge the Dependabot Docker pull request with a `fix(deps):` title, so the next release rebuilds the image.
+
 ## Security issues
 
 Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md), not in public issues or pull requests.

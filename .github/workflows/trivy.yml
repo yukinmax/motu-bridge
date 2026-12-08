@@ -1,0 +1,68 @@
+name: Trivy
+
+on:
+  # The release workflow scans each image it publishes
+  workflow_call:
+    inputs:
+      image:
+        description: The image to scan, by tag or digest. The latest release when empty.
+        type: string
+  # New vulnerabilities appear in the base image between releases
+  schedule:
+    - cron: "13 7 * * 1"
+  workflow_dispatch:
+  # The first run after this workflow changes
+  push:
+    branches: [master]
+    paths: [.github/workflows/trivy.yml]
+
+permissions: {}
+
+# Trivy's vulnerability database changes every few hours, so a cached copy is stale by the next run
+cache-mode: none
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      # Upload the results to code scanning
+      security-events: write
+    env:
+      IMAGE: ${{ inputs.image || format('ghcr.io/{0}:latest', github.repository) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # aquasecurity/trivy-action installs Trivy through aquasecurity/setup-trivy, which downloads the release and
+      # checks it against the checksums file of that release. The Trivy version is the action's default, so
+      # Dependabot's bumps of the action also bring Trivy upgrades
+      # Findings without a fix are left out, since an update cannot clear them. One scan feeds the report, the
+      # code scanning upload and the gate
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          cache: false
+          image-ref: ${{ env.IMAGE }}
+          scanners: vuln
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          format: json
+          output: trivy.json
+
+      - name: List the findings
+        run: trivy convert --format table trivy.json
+
+      - name: Convert the findings to SARIF
+        run: trivy convert --format sarif --output trivy.sarif trivy.json
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+      # HIGH findings show up in code scanning but do not fail the run
+      - name: Fail on a fixable critical finding
+        run: trivy convert --format table --severity CRITICAL --exit-code 1 trivy.json
