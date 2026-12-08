@@ -326,7 +326,13 @@ gh attestation verify oci://ghcr.io/yukinmax/motu-bridge:X.Y.Z --owner yukinmax
 
 The image can be named by its digest instead of the tag, and `--repo yukinmax/motu-bridge` pins the repository instead of the owner.
 
-The SBOM lists the packages in the image for each platform. It is stored in the image index, so Docker can print it without signing in:
+The SBOM lists the packages in the image for each platform. GitHub signs the SBOM of each platform too, so it can be verified the same way:
+
+```bash
+gh attestation verify oci://ghcr.io/yukinmax/motu-bridge:X.Y.Z --owner yukinmax --predicate-type https://spdx.dev/Document/v2.3
+```
+
+The SBOM is also stored in the image index, so Docker can print it without signing in:
 
 ```bash
 docker buildx imagetools inspect ghcr.io/yukinmax/motu-bridge:X.Y.Z --format '{{ json .SBOM }}'
