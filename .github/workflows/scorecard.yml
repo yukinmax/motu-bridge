@@ -1,0 +1,57 @@
+name: Scorecard
+
+on:
+  # Keeps the Branch-Protection check current when the ruleset changes
+  branch_protection_rule:
+  # Keeps the Maintained check current between pushes
+  schedule:
+    - cron: "27 3 * * 6"
+  # Scorecard only supports the default branch
+  push:
+    branches: [master]
+
+# A newer run replaces an older one, since each scan covers the whole repository
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Scorecard does not use the cache, so it gets no cache access
+cache-mode: none
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    # These replace the workflow permissions for this job. A public repository
+    # needs no more to read itself
+    permissions:
+      # Upload the results to code scanning
+      security-events: write
+      # Sign the results that are published to api.scorecard.dev for the badge
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      # Kept for five days to debug a failed upload
+      - name: Upload the results as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload the results to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif

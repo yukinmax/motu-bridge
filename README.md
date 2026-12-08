@@ -1,6 +1,10 @@
 # motu-bridge
 
+[![CI](https://github.com/yukinmax/motu-bridge/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/yukinmax/motu-bridge/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyukinmax%2Fmotu-bridge%2Fbadges%2Fcoverage.json)](https://github.com/yukinmax/motu-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yukinmax/motu-bridge)](https://github.com/yukinmax/motu-bridge/releases/latest)
+[![License](https://img.shields.io/github/license/yukinmax/motu-bridge)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/yukinmax/motu-bridge/badge)](https://scorecard.dev/viewer/?uri=github.com/yukinmax/motu-bridge)
 
 A bridge between a [SKAARHOJ](https://www.skaarhoj.com/) RAW control panel and a MOTU AVB audio interface, with a REST API and Prometheus metrics. The panel's faders, buttons, displays and level meters become a physical mixer surface for the interface's monitor mixes.
 
@@ -63,7 +67,8 @@ The application is wired together in `src/api.py`. At startup it opens the share
 │       ├── ci.yml                 CI: ruff, pytest with coverage, the Docker image build and the pull request version check
 │       ├── dependency-review.yml  Dependency review for pull requests
 │       ├── pr-title.yml           Checks pull request titles against the convention in CONTRIBUTING.md
-│       └── release.yml            release-please release PRs, GitHub Releases and Docker images
+│       ├── release.yml            release-please release PRs, GitHub Releases and Docker images
+│       └── scorecard.yml          OpenSSF Scorecard analysis, published for the README badge
 ├── .dockerignore                  Files kept out of the Docker build context
 ├── .gitignore                     Files kept out of Git
 ├── .release-please-manifest.json  The current released version, kept by release-please
