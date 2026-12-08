@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 
 # --- Stage 2: Final minimal production image ---
-FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS runner
+FROM python:3.14-alpine@sha256:9585527f17c3a40b81ccc6ddaedf7c50752e761dab54968009f7a4b634d4cc67 AS runner
 
 WORKDIR /app
 
@@ -30,6 +30,15 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 
 # Copy application code
 COPY ./src /app
+
+# Remove pip and ensurepip, which the runtime does not use. Their vendored
+# libraries are fixable high findings, and the builder copies pip in
+USER root
+RUN rm -rf /usr/local/lib/python3.14/site-packages/pip \
+    /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
+    /usr/local/lib/python3.14/ensurepip \
+    /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
+USER motu
 
 # Expose ports and define execution entry points
 EXPOSE 5000
