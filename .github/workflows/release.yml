@@ -129,3 +129,12 @@ jobs:
             printf '%s\n' "${fence}sh" "gh attestation verify oci://$IMAGE:${TAG#v} --owner $GITHUB_REPOSITORY_OWNER" "$fence"
           } > notes.md
           gh release edit "$TAG" --notes-file notes.md
+
+  # The image is already published. A fixable critical finding fails this job and the run, but not release-notes
+  scan:
+    needs: docker
+    permissions:
+      security-events: write
+    uses: ./.github/workflows/trivy.yml
+    with:
+      image: ghcr.io/${{ github.repository }}@${{ needs.docker.outputs.digest }}
