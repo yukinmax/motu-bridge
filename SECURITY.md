@@ -32,3 +32,9 @@ Release images are built by the release workflow with build provenance and an SB
 ```sh
 gh attestation verify oci://ghcr.io/yukinmax/motu-bridge:<version> --owner yukinmax
 ```
+
+To verify the signed SBOM of the image instead, add the SPDX predicate type:
+
+```sh
+gh attestation verify oci://ghcr.io/yukinmax/motu-bridge:<version> --owner yukinmax --predicate-type https://spdx.dev/Document/v2.3
+```
