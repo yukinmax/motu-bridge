@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.2](https://github.com/yukinmax/motu-bridge/compare/v0.10.1...v0.10.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** Update the python base image and remove pip ([#81](https://github.com/yukinmax/motu-bridge/issues/81)) ([0596e4f](https://github.com/yukinmax/motu-bridge/commit/0596e4fee758f3bdd09a0c1bf4bcca73be31b595))
+
+
+### Documentation
+
+* Make the README architecture diagram squarer ([#77](https://github.com/yukinmax/motu-bridge/issues/77)) ([a707d76](https://github.com/yukinmax/motu-bridge/commit/a707d76b01cccfbaf7d473f92b5a11cb3dc3d3ec))
+
 ## [0.10.1](https://github.com/yukinmax/motu-bridge/compare/v0.10.0...v0.10.1) (2026-12-07)
 
 

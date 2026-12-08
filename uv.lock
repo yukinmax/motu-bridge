@@ -455,7 +455,7 @@ wheels = [
 
 [[package]]
 name = "motu-bridge"
-version = "0.10.1"
+version = "0.10.2"
 source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },
