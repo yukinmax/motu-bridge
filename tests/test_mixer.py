@@ -384,6 +384,25 @@ def test_controls_get_unknown(store, path):
     assert mixer.Controls(store).get(path) is None
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("str:0", id="unknown-kind"),
+        pytest.param("enum:0:x=Foo", id="enum-non-int-key"),
+        pytest.param("int:0:1", id="missing-maximum"),
+    ],
+)
+def test_controls_get_unreadable_spec_is_read_only(store, caplog, spec):
+    """An unreadable spec makes its controls read-only, logged once per spec."""
+    store.data[MUTE_SPEC_PATH] = spec
+    controls = mixer.Controls(store)
+    for path in (MUTE_PATH, CHAN1_MUTE_PATH):
+        assert controls.get(path) == mixer.Control(path, None)
+    assert caplog.messages == [
+        f"Unreadable mix/ctrls spec {spec!r}; treating the control as read-only"
+    ]
+
+
 def test_controls_get_caches_codecs_and_follows_the_store(store):
     """A spec is parsed once, so a later change to it is not picked up, but a
     value removed from the store is."""
