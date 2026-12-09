@@ -8,6 +8,7 @@ are read-only.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Mapping
@@ -16,6 +17,8 @@ from types import MappingProxyType
 from typing import Any, Protocol, override
 
 from motu import DEVICE_DECIMALS
+
+logger = logging.getLogger(__name__)
 
 LINEAR_SCALE_NAME = "linear"
 DB_SCALE_NAME = "db"
@@ -324,6 +327,7 @@ class Controls:
         self._store = store
         self._scales = MappingProxyType({**LEVEL_SCALES, **(scales or {})})
         self._codecs: dict[str, Codec | None] = {}
+        self._unreadable_specs: set[str] = set()
 
     def _ctrl_key(self, path: str) -> str | None:
         for pattern, key in CTRL_RULES:
@@ -340,7 +344,20 @@ class Controls:
         if isinstance(sections, str) and key.split("/")[0] not in sections.split(":"):
             return None
         spec = self._store.get(f"mix/ctrls/{key}")
-        return parse_spec(spec, self._scales) if isinstance(spec, str) else None
+        if not isinstance(spec, str):
+            return None
+        try:
+            return parse_spec(spec, self._scales)
+        except ValueError:
+            # A spec kind or shape this version does not know, e.g. from newer
+            # firmware. Logged once per spec; the control is read-only.
+            if spec not in self._unreadable_specs:
+                self._unreadable_specs.add(spec)
+                logger.warning(
+                    "Unreadable mix/ctrls spec %r; treating the control as read-only",
+                    spec,
+                )
+            return None
 
     def get(self, path: str) -> Control | None:
         """The control at path, or None if the datastore has no such value."""
