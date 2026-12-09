@@ -65,12 +65,11 @@ class RawPanel:
         port: int,
         delay: float,
         idle_sleep: float,
-        sleep_timeout: int,
-        sleep_mode: int,
-        sleep_screen_saver: int,
-        panel_brightness_leds: int,
-        panel_brightness_oleds: int,
-        panel_dimmed_gain: int,
+        sleep_timeout: int | None,
+        sleep_mode: int | None,
+        sleep_screen_saver: int | None,
+        panel_brightness: tuple[int, int] | None,
+        panel_dimmed_gain: int | None,
         connect_timeout: float | None,
         send_timeout: float | None,
         wakeup_min_interval: float,
@@ -85,7 +84,7 @@ class RawPanel:
         self.send_timeout = send_timeout
         self.delay = delay
         self.idle_sleep = idle_sleep
-        self.sleep_timeout_ms = sleep_timeout * 1000
+        self.sleep_timeout_ms = None if sleep_timeout is None else sleep_timeout * 1000
         self.sleep_mode = sleep_mode
         self.sleep_screen_saver = sleep_screen_saver
         self.info = {
@@ -108,8 +107,7 @@ class RawPanel:
         # Set once send() or receive() finds the connection lost, until the
         # next connection is made.
         self._lost_event = asyncio.Event()
-        self.panel_brightness_leds = panel_brightness_leds
-        self.panel_brightness_oleds = panel_brightness_oleds
+        self.panel_brightness = panel_brightness
         self.panel_dimmed_gain = panel_dimmed_gain
         self._commands = {
             "SysStat": self._update_sys_stat,
@@ -234,17 +232,30 @@ class RawPanel:
         logger.info("Sleeping: %s", sleep_state_str)
         self.info["isSleeping"] = new_state
 
-    def _update_panel_sleep_timeout(self, value: str) -> None:
+    async def _update_panel_sleep_timeout(self, value: str) -> None:
         prev_state = self.info["panel_sleep_timeout"]
         new_state = int(value)
         if new_state == prev_state:
             return
-        if prev_state is not None:
-            sleep_timer_str = f"{prev_state} -> {new_state}"
-        else:
-            sleep_timer_str = f"{new_state}"
-        logger.info("Internal Panel Sleep Timer: %s", sleep_timer_str)
         self.info["panel_sleep_timeout"] = new_state
+        # The reply to GetSleepTimeout on connect, or to a set, drives this: send
+        # the setting only when the panel reports a different timeout.
+        if self.sleep_timeout_ms is None:
+            change = (
+                f"{prev_state} -> {new_state}"
+                if prev_state is not None
+                else f"{new_state}"
+            )
+            logger.info("Panel sleep timeout: %s ms", change)
+        elif new_state != self.sleep_timeout_ms:
+            logger.info(
+                "Panel sleep timeout is %s ms, setting it to %s ms",
+                new_state,
+                self.sleep_timeout_ms,
+            )
+            await self.send(self.cmd_set_sleep_timeout(self.sleep_timeout_ms))
+        else:
+            logger.info("Panel sleep timeout is %s ms, as configured", new_state)
 
     def _update_environmental_health(self, value: str) -> None:
         self.info["EnvironmentalHealth"] = value
@@ -381,16 +392,15 @@ class RawPanel:
         await self.send(self.cmd_get_panel_map())
         await self.send(self.cmd_get_panel_topology())
         await self.send(self.cmd_get_sleep_timeout())
-        await self.send(self.cmd_set_sleep_timeout(self.sleep_timeout_ms))
-        await self.send(self.cmd_set_sleep_mode(self.sleep_mode))
-        await self.send(self.cmd_set_sleep_screen_saver(self.sleep_screen_saver))
-        await self.send(
-            self.cmd_set_panel_brightness(
-                leds=self.panel_brightness_leds,
-                oleds=self.panel_brightness_oleds,
-            )
-        )
-        await self.send(self.cmd_set_dimmed_gain(self.panel_dimmed_gain))
+        if self.sleep_mode is not None:
+            await self.send(self.cmd_set_sleep_mode(self.sleep_mode))
+        if self.sleep_screen_saver is not None:
+            await self.send(self.cmd_set_sleep_screen_saver(self.sleep_screen_saver))
+        if self.panel_brightness is not None:
+            leds, oleds = self.panel_brightness
+            await self.send(self.cmd_set_panel_brightness(leds=leds, oleds=oleds))
+        if self.panel_dimmed_gain is not None:
+            await self.send(self.cmd_set_dimmed_gain(self.panel_dimmed_gain))
         # Yield for other background tasks
         await asyncio.sleep(0)
         logger.info("Raw Panel %s is initialized", self.host)
@@ -468,7 +478,6 @@ class RawPanel:
         now = time.perf_counter()
         if not force and (now - self._last_wakeup) <= self._wakeup_min_interval:
             return
-        # TODO: Reset the panel sleep timeout if it is different from the property
         if await self.send(self.cmd_wakeup()):
             self._last_wakeup = now
 
@@ -641,13 +650,13 @@ class RawPanel:
     def cmd_get_sleep_timeout(self) -> list:
         return [{"Command": {"GetSleepTimeout": True}}]
 
-    def cmd_set_sleep_timeout(self, value: int | None = None) -> list:
-        """Omit value to send {} and let the panel use its default."""
+    def cmd_set_sleep_timeout(self, value: int) -> list:
+        """Sleep timeout in milliseconds. 0 disables sleep, and {} means 0."""
         payload = {} if not value else {"Value": value}
         return [{"Command": {"SetSleepTimeout": payload}}]
 
-    def cmd_set_sleep_mode(self, value: int | None = None) -> list:
-        """Omit value to send {} and let the panel use its default.
+    def cmd_set_sleep_mode(self, value: int) -> list:
+        """Sleep mode.
 
         0 = FireWorks - LEDs animate on the panel
         1 = Buttons Off
@@ -655,8 +664,8 @@ class RawPanel:
         payload = {} if not value else {"Mode": value}
         return [{"Command": {"SetSleepMode": payload}}]
 
-    def cmd_set_sleep_screen_saver(self, value: int | None = None) -> list:
-        """Omit value to send {} and let the panel use its default.
+    def cmd_set_sleep_screen_saver(self, value: int) -> list:
+        """Screen saver while asleep.
 
         0 = "Wake Up On Key Press"
         1 = "Sheep And Goats"
@@ -666,18 +675,14 @@ class RawPanel:
         payload = {} if not value else {"Type": value}
         return [{"Command": {"SetSleepScreenSaver": payload}}]
 
-    def cmd_set_dimmed_gain(self, value: int | None = None) -> list:
-        """Omit value to send {} and let the panel use its default.
-
-        Gain is 0 or 1-64. Full gain is 64, a good dimmed value is 4-16.
-        0 resets to the panel defaults (10-16).
+    def cmd_set_dimmed_gain(self, value: int) -> list:
+        """Gain is 0 or 1-64. Full gain is 64, a good dimmed value is 4-16.
+        0, sent as {}, resets to the panel defaults (10-16).
         """
         payload = {} if not value else {"Value": value}
         return [{"Command": {"SetDimmedGain": payload}}]
 
-    def cmd_set_panel_brightness(
-        self, *, leds: int | None = None, oleds: int | None = None
-    ) -> list:
+    def cmd_set_panel_brightness(self, *, leds: int, oleds: int) -> list:
         """LED and OLED brightness, range 0-8.
 
         A missing field is set to 0 by the panel. {} sets both to 0.

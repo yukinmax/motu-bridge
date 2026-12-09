@@ -81,21 +81,25 @@ panel_delay = 0.001
 # Seconds to wait between checks when no hardware changes are buffered (> 0)
 panel_idle_sleep = 0.1
 
-# Panel sleep timeout in seconds (0 keeps the panel's own default)
-panel_sleep_timeout = 600
+# Panel sleep timeout in seconds. 0 disables sleep. Set when the panel reports
+# a different value. Not set by default, so nothing is sent and the panel keeps
+# its own value (example: 600)
+# panel_sleep_timeout = 600
 
-# Sleep mode: 0 animates the LEDs, 1 turns the buttons off
-panel_sleep_mode = 0
+# Sleep mode: 0 animates the LEDs, 1 turns the buttons off. Not set by default,
+# so the panel keeps its own value
+# panel_sleep_mode = 0
 
-# Screen saver: 0 wake up on key press, 1 Sheep And Goats, 2 Save The Oleds, 3 Just Dimmed
-panel_sleep_screen_saver = 0
+# Screen saver: 0 wake up on key press, 1 Sheep And Goats, 2 Save The Oleds, 3 Just Dimmed. Not set by default, so the panel keeps its own value
+# panel_sleep_screen_saver = 0
 
-# LED and OLED brightness (0-8)
-panel_brightness_leds = 4
-panel_brightness_oleds = 2
+# LED and OLED brightness, [LEDs, OLEDs] (0-8 each). One command sets both.
+# Sent only when set; otherwise the panel keeps its own values
+# panel_brightness = [4, 2]
 
-# Gain used while the panel is dimmed (0-64, 64 is full gain, 0 = panel default)
-panel_dimmed_gain = 20
+# Gain used while the panel is dimmed (0-64, 64 is full gain, 0 = panel default).
+# Not set by default, so nothing is sent and the panel keeps its own value
+# panel_dimmed_gain = 20
 
 # --- Server lifecycle --------------------------------------------------------
 

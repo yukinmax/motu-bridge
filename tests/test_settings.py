@@ -40,7 +40,9 @@ def test_readme_row_matches_the_setting(variable, key, documented):
 
 
 def test_example_config_sets_every_setting_to_its_default():
-    assert EXAMPLE_CONFIG == DEFAULTS
+    # Settings that default to None are not set, so the example config leaves
+    # them out.
+    assert {k: v for k, v in DEFAULTS.items() if v is not None} == EXAMPLE_CONFIG
 
 
 def test_example_config_loads(monkeypatch):
@@ -74,6 +76,9 @@ def test_example_config_loads(monkeypatch):
             9,
             id="panel-connect-retry-max-interval-below-the-interval",
         ),
+        pytest.param("panel_brightness", [9, 6], id="panel-brightness-leds-above-8"),
+        pytest.param("panel_brightness", [8, -1], id="panel-brightness-oleds-below-0"),
+        pytest.param("panel_brightness", [8], id="panel-brightness-one-value"),
     ],
 )
 def test_invalid_values_are_rejected(key, value):
