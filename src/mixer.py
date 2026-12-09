@@ -386,10 +386,22 @@ class MixerService:
     def _control(self, path: str) -> Control:
         if not self._store.data:
             raise NotLoaded("MOTU data has not been loaded yet")
+        path = path.rstrip("/")
         control = self._controls.get(path)
         if control is None:
+            parent = self._parent_control(path)
+            if parent is not None:
+                raise NotFound(f"{path} is not a sub-path of {parent}")
             raise NotFound(f"No such MOTU path: {path}")
         return control
+
+    def _parent_control(self, path: str) -> str | None:
+        """The nearest ancestor path of path that is a control, if any."""
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            if self._controls.get(path) is not None:
+                return path
+        return None
 
     @staticmethod
     def _codec(control: Control) -> Codec:

@@ -108,6 +108,8 @@ async def request(client, method: str, url: str, body=None) -> tuple[int, dict]:
     ("url", "response"),
     [
         pytest.param(MUTE_URL, {"value": False}, id="bool"),
+        # A trailing slash in the URL is ignored.
+        pytest.param(f"{MUTE_URL}/", {"value": False}, id="bool-trailing-slash"),
         pytest.param(PEAK_URL, {"value": 0}, id="enum"),
         pytest.param(EQ_GAIN_URL, {"value": -0.14, "unit": "dB"}, id="number"),
         pytest.param(
@@ -243,10 +245,6 @@ async def test_post(client, store, url, body, response, stored):
             "GET", UNKNOWN_MUTE_URL, None, UNKNOWN_MUTE_PATH, id="get-unknown"
         ),
         pytest.param("GET", f"{MIX_URL}/chan/0", None, "mix/chan/0", id="get-strip"),
-        # The echoed path keeps the trailing slash from the URL.
-        pytest.param(
-            "GET", f"{MUTE_URL}/", None, f"{MUTE_PATH}/", id="get-trailing-slash"
-        ),
         pytest.param(
             "GET",
             f"{MIX_URL}/aux/0/comp/enable",
@@ -261,20 +259,29 @@ async def test_post(client, store, url, body, response, stored):
             UNKNOWN_MUTE_PATH,
             id="put-unknown",
         ),
-        # POST .../toggle is not a sub-route; /toggle is echoed as part of the path.
-        pytest.param(
-            "POST",
-            f"{MUTE_URL}/toggle",
-            None,
-            f"{MUTE_PATH}/toggle",
-            id="post-unknown",
-        ),
     ],
 )
 async def test_errors_unknown_path(client, store, method, url, body, path):
     assert await request(client, method, url, body) == (
         404,
         {"error": err_no_such_path(path)},
+    )
+    assert not store.writes
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        pytest.param("POST", f"{MUTE_URL}/toggle", id="post-toggle-suffix"),
+        pytest.param("GET", f"{MUTE_URL}/x/y", id="get-nested-suffix"),
+    ],
+)
+async def test_errors_sub_path_of_control(client, store, method, url):
+    """A path that continues past an existing control names that control."""
+    path = url.removeprefix(f"{MOTU_URL}/")
+    assert await request(client, method, url) == (
+        404,
+        {"error": f"{path} is not a sub-path of {MUTE_PATH}"},
     )
     assert not store.writes
 
