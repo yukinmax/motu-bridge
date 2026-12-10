@@ -2,14 +2,21 @@
 in conftest.py."""
 
 import asyncio
+import contextlib
+import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 import motu
 import raw_panel
 from helpers import WAIT_TIMEOUT, wait_forever
 
 ACCEPTED = motu._HttpResult(204, "No Content")
+OK_STATUSES = (200, 204, 304)
 
 
 class FakeStore:
@@ -261,3 +268,125 @@ class FakeSupervisedPanel:
         """Wait until every attempt in the script has been made."""
         async with asyncio.timeout(WAIT_TIMEOUT):
             await self._script_used_up.wait()
+
+
+class FakeMotuServer:
+    """A local HTTP server standing in for the MOTU, with its ETag long-poll
+    and write behavior.
+
+    GET /datastore and GET /meters return the stored data with an ETag. When
+    the request's If-None-Match matches the current ETag, the response waits
+    until the data changes or long_poll_timeout passes, then answers 304.
+    PATCH /datastore with a json={path: value} body stores the values, bumps
+    the ETag and answers 204. Writes made by a client are visible to every
+    other client's long poll, as on the MOTU.
+
+    statuses, when not empty, replaces only the status code of the next
+    request's answer, to script failures; the body and ETag are those of the
+    normal answer. before_response, when set, is awaited at the start of every
+    request. etags_sent records the If-None-Match header of every request.
+    """
+
+    def __init__(self, *, long_poll_timeout: float = 1.0) -> None:
+        self.long_poll_timeout = long_poll_timeout
+        self.datastore: dict[str, Any] = {}
+        self.meters: dict[str, Any] = {}
+        self.statuses: list[int] = []
+        self.before_response: Callable[[], Awaitable[None]] | None = None
+        self.etags_sent: list[str | None] = []
+        self.requests: list[tuple[str, str]] = []
+        self._etag = 0
+        self._changed = asyncio.Condition()
+        self._server: TestServer | None = None
+
+    async def start(self) -> None:
+        app = web.Application()
+        app.router.add_get("/datastore", self._get_datastore)
+        app.router.add_patch("/datastore", self._patch_datastore)
+        app.router.add_get("/meters", self._get_meters)
+        self._server = TestServer(app)
+        await self._server.start_server()
+
+    async def stop(self) -> None:
+        async with self._changed:
+            self._changed.notify_all()
+        if self._server is not None:
+            await self._server.close()
+
+    @property
+    def etag(self) -> str:
+        return str(self._etag)
+
+    @property
+    def host(self) -> str:
+        assert self._server is not None
+        return self._server.host
+
+    @property
+    def port(self) -> int:
+        assert self._server is not None
+        return self._server.port
+
+    async def change_datastore(self, changes: dict[str, Any]) -> None:
+        """Change datastore values from outside, as a front-panel turn does."""
+        async with self._changed:
+            self.datastore.update(changes)
+            self._etag += 1
+            self._changed.notify_all()
+
+    async def _scripted_response(self, request: web.Request) -> web.Response | None:
+        self.requests.append((request.method, request.path))
+        self.etags_sent.append(request.headers.get("If-None-Match"))
+        if self.before_response is not None:
+            await self.before_response()
+        if self.statuses and self.statuses[0] not in OK_STATUSES:
+            return web.Response(
+                status=self.statuses.pop(0), headers=self._etag_headers()
+            )
+        return None
+
+    def _with_scripted_status(self, response: web.Response) -> web.Response:
+        """Replace the status of a normal answer with the next scripted one."""
+        if self.statuses:
+            response.set_status(self.statuses.pop(0))
+        return response
+
+    def _etag_headers(self) -> dict[str, str]:
+        return {"ETag": self.etag}
+
+    async def _long_poll(
+        self, request: web.Request, data: dict[str, Any]
+    ) -> web.Response:
+        scripted = await self._scripted_response(request)
+        if scripted is not None:
+            return scripted
+        sent_etag = request.headers.get("If-None-Match")
+        async with self._changed:
+            if sent_etag == self.etag:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._changed.wait(), self.long_poll_timeout)
+            if sent_etag == self.etag:
+                response = web.Response(status=304, headers=self._etag_headers())
+            else:
+                response = web.json_response(dict(data), headers=self._etag_headers())
+        return self._with_scripted_status(response)
+
+    async def _get_datastore(self, request: web.Request) -> web.Response:
+        return await self._long_poll(request, self.datastore)
+
+    async def _get_meters(self, request: web.Request) -> web.Response:
+        return await self._long_poll(request, self.meters)
+
+    async def _patch_datastore(self, request: web.Request) -> web.Response:
+        scripted = await self._scripted_response(request)
+        if scripted is not None:
+            return scripted
+        body = await request.text()
+        changes = json.loads(body.removeprefix("json="))
+        async with self._changed:
+            self.datastore.update(changes)
+            self._etag += 1
+            self._changed.notify_all()
+        return self._with_scripted_status(
+            web.Response(status=204, headers=self._etag_headers())
+        )
