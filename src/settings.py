@@ -26,6 +26,7 @@ from pydantic_settings import (
 )
 
 Port = Annotated[int, Field(ge=1, le=65535)]
+Brightness = Annotated[int, Field(ge=0, le=8)]
 Interval = Annotated[float, Field(ge=0)]  # 0 means no wait
 Timeout = Annotated[float, Field(ge=0), AfterValidator(lambda v: v or None)]
 Retries = Annotated[int, Field(ge=-1), AfterValidator(lambda v: v if v >= 0 else None)]
@@ -67,12 +68,13 @@ class Settings(BaseSettings):
     # Panel behavior
     panel_delay: Interval = 0.001
     panel_idle_sleep: Annotated[float, Field(gt=0)] = 0.1
-    panel_sleep_timeout: Annotated[int, Field(ge=0)] = 600
-    panel_sleep_mode: Annotated[int, Field(ge=0, le=1)] = 0
-    panel_sleep_screen_saver: Annotated[int, Field(ge=0, le=3)] = 0
-    panel_brightness_leds: Annotated[int, Field(ge=0, le=8)] = 4
-    panel_brightness_oleds: Annotated[int, Field(ge=0, le=8)] = 2
-    panel_dimmed_gain: Annotated[int, Field(ge=0, le=64)] = 20
+    # None: not set, so nothing is sent and the panel keeps its own value.
+    panel_sleep_timeout: Annotated[int, Field(ge=0)] | None = None
+    panel_sleep_mode: Annotated[int, Field(ge=0, le=1)] | None = None
+    panel_sleep_screen_saver: Annotated[int, Field(ge=0, le=3)] | None = None
+    # (LEDs, OLEDs). One command sets both, and a missing field means 0.
+    panel_brightness: tuple[Brightness, Brightness] | None = None
+    panel_dimmed_gain: Annotated[int, Field(ge=0, le=64)] | None = None
 
     # Server lifecycle
     startup_timeout: Timeout = 60

@@ -162,12 +162,11 @@ The application connects to the panel in the background and reconnects whenever 
 | --- | --- | --- | --- |
 | `MOTU_BRIDGE_PANEL_DELAY` | `panel_delay` | `0.001` | Seconds a hardware change is buffered before it is processed |
 | `MOTU_BRIDGE_PANEL_IDLE_SLEEP` | `panel_idle_sleep` | `0.1` | Seconds to wait between checks when no hardware changes are buffered (greater than `0`) |
-| `MOTU_BRIDGE_PANEL_SLEEP_TIMEOUT` | `panel_sleep_timeout` | `600` | Panel sleep timeout in seconds. `0` leaves the panel's own default. |
-| `MOTU_BRIDGE_PANEL_SLEEP_MODE` | `panel_sleep_mode` | `0` | `0` animates the panel LEDs while asleep, `1` turns the buttons off |
-| `MOTU_BRIDGE_PANEL_SLEEP_SCREEN_SAVER` | `panel_sleep_screen_saver` | `0` | Screen saver while asleep: `0` wake up on key press, `1` Sheep And Goats, `2` Save The Oleds, `3` Just Dimmed |
-| `MOTU_BRIDGE_PANEL_BRIGHTNESS_LEDS` | `panel_brightness_leds` | `4` | LED brightness (0-8) |
-| `MOTU_BRIDGE_PANEL_BRIGHTNESS_OLEDS` | `panel_brightness_oleds` | `2` | OLED brightness (0-8) |
-| `MOTU_BRIDGE_PANEL_DIMMED_GAIN` | `panel_dimmed_gain` | `20` | Gain used while the panel is dimmed (0-64, where 64 is full gain and `0` selects the panel's own default) |
+| `MOTU_BRIDGE_PANEL_SLEEP_TIMEOUT` | `panel_sleep_timeout` | `None` | Panel sleep timeout in seconds. `0` disables sleep. When the panel reports its sleep timeout and it differs from this setting, the bridge sets it. When unset, nothing is sent and the panel keeps its own value. |
+| `MOTU_BRIDGE_PANEL_SLEEP_MODE` | `panel_sleep_mode` | `None` | `0` animates the panel LEDs while asleep, `1` turns the buttons off. When unset, nothing is sent and the panel keeps its own value. |
+| `MOTU_BRIDGE_PANEL_SLEEP_SCREEN_SAVER` | `panel_sleep_screen_saver` | `None` | Screen saver while asleep: `0` wake up on key press, `1` Sheep And Goats, `2` Save The Oleds, `3` Just Dimmed. When unset, nothing is sent and the panel keeps its own value. |
+| `MOTU_BRIDGE_PANEL_BRIGHTNESS` | `panel_brightness` | `None` | LED and OLED brightness as `[LEDs, OLEDs]` (0-8 each), e.g. `[4, 2]`. One command sets both. Sent only when set; otherwise the panel keeps its own values. |
+| `MOTU_BRIDGE_PANEL_DIMMED_GAIN` | `panel_dimmed_gain` | `None` | Gain used while the panel is dimmed (0-64, where 64 is full gain and `0` resets to the panel defaults). When unset, nothing is sent and the panel keeps its own value. |
 
 ### Server
 

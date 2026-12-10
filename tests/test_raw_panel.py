@@ -27,7 +27,15 @@ from helpers import (
     wait_until_panel_hwcids_availability_reported,
 )
 
-INIT_COMMANDS = 9  # what RawPanel.initialize() sends on connect
+INIT_COMMANDS = 8  # what RawPanel.initialize() sends on connect
+# Panel settings that RawPanel.initialize() sends, in order. The sleep timeout
+# is not among them: the panel's reply to GetSleepTimeout decides it.
+INIT_PANEL_SETTINGS_COMMANDS = (
+    "SetSleepMode",
+    "SetSleepScreenSaver",
+    "PanelBrightness",
+    "SetDimmedGain",
+)
 # One more than asyncio's default stream limit, which receive() reads under.
 OVERSIZED_LINE_LENGTH = 2**16 + 1
 OVERSIZED_LINE_MESSAGE = "Dropped a panel line over the stream limit"
@@ -252,6 +260,68 @@ async def test_handle_request(panel, request_line, attribute, value):
     await panel.handle_request(request_line)
     state = getattr(panel, attribute)
     assert {k: state[k] for k in value} == value
+
+
+@pytest.mark.parametrize(
+    ("panel", "reports", "sent", "logs"),
+    [
+        # The panel reports a different timeout, the bridge sets it, and the
+        # panel's echo confirms it: one info line for the cycle.
+        pytest.param(
+            {"sleep_timeout": 600},
+            ["_sleepTimer=0", "_sleepTimer=600000"],
+            [[{"Command": {"SetSleepTimeout": {"Value": 600000}}}]],
+            [
+                ("INFO", "Panel sleep timeout is 0 ms, setting it to 600000 ms"),
+                ("INFO", "Panel sleep timeout is 600000 ms, as configured"),
+            ],
+            id="differs-then-confirmed",
+        ),
+        pytest.param(
+            {"sleep_timeout": 600},
+            ["_sleepTimer=600000"],
+            [],
+            [("INFO", "Panel sleep timeout is 600000 ms, as configured")],
+            id="matches",
+        ),
+        pytest.param(
+            {"sleep_timeout": 0},
+            ["_sleepTimer=300000", "_sleepTimer=0"],
+            [[{"Command": {"SetSleepTimeout": {}}}]],
+            [
+                ("INFO", "Panel sleep timeout is 300000 ms, setting it to 0 ms"),
+                ("INFO", "Panel sleep timeout is 0 ms, as configured"),
+            ],
+            id="zero-disables-sleep",
+        ),
+        pytest.param(
+            {"sleep_timeout": None},
+            ["_sleepTimer=300000", "_sleepTimer=300000", "_sleepTimer=0"],
+            [],
+            [
+                ("INFO", "Panel sleep timeout: 300000 ms"),
+                ("INFO", "Panel sleep timeout: 300000 -> 0 ms"),
+            ],
+            id="unset",
+        ),
+    ],
+    indirect=["panel"],
+)
+async def test_reported_sleep_timeout_sets_it_when_it_differs(
+    panel, caplog, reports, sent, logs
+):
+    """The panel's _sleepTimer report sets the sleep timeout only when the
+    setting is set and differs from the reported value. An unchanged report
+    is ignored."""
+    with caplog.at_level(logging.DEBUG, logger="raw_panel"):
+        for report in reports:
+            await panel.handle_request(report)
+    assert panel.sent == sent
+    assert [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if "Panel sleep timeout" in r.getMessage()
+    ] == logs
 
 
 @pytest.mark.parametrize(
@@ -784,6 +854,44 @@ async def test_a_wakeup_that_was_not_sent_does_not_throttle_the_next(
 # ---------------------------------------------------------------------------
 # Connection: a RawPanel client and a PanelServer
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("panel", "sent_commands"),
+    [
+        pytest.param(
+            {},
+            [
+                [{"Command": {"SetSleepMode": {}}}],
+                [{"Command": {"SetSleepScreenSaver": {}}}],
+                [{"Command": {"PanelBrightness": {"LEDs": 4, "OLEDs": 2}}}],
+                [{"Command": {"SetDimmedGain": {"Value": 20}}}],
+            ],
+            id="set",
+        ),
+        pytest.param(
+            {
+                "sleep_timeout": None,
+                "sleep_mode": None,
+                "sleep_screen_saver": None,
+                "panel_brightness": None,
+                "panel_dimmed_gain": None,
+            },
+            [],
+            id="unset",
+        ),
+    ],
+    indirect=["panel"],
+)
+async def test_initialize_sends_only_set_panel_settings(panel, sent_commands):
+    """Unset panel settings send nothing at init, so the panel keeps its own
+    values."""
+    await panel.initialize()
+    assert [
+        m
+        for m in panel.sent
+        if any(k in INIT_PANEL_SETTINGS_COMMANDS for k in m[0]["Command"])
+    ] == sent_commands
 
 
 async def test_connect_initializes_and_receives(panel_server, panel_client):
