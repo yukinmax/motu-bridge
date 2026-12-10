@@ -1,10 +1,10 @@
 """MOTU endpoints over the fake HTTP client."""
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
 
 import motu
 from fakes import RecordingHandler
@@ -41,6 +41,28 @@ def meters(http, recorder) -> motu.Meters:
     return ms
 
 
+@pytest.fixture
+async def motu_http() -> AsyncIterator[motu.HTTPClient]:
+    http = motu.HTTPClient(retry_interval=0, connector_limit=1)
+    await http.start()
+    yield http
+    await http.close()
+
+
+@pytest.fixture
+def motu_datastore(motu_server, motu_http) -> motu.DataStore:
+    """A DataStore that talks to the fake MOTU server over real HTTP."""
+    return motu.DataStore(
+        motu_http,
+        host=motu_server.host,
+        port=motu_server.port,
+        refresh_timeout=None,
+        refresh_retries=0,
+        mutate_timeout=2,
+        mutate_retries=0,
+    )
+
+
 # ---------------------------------------------------------------------------
 # dict_diff
 # ---------------------------------------------------------------------------
@@ -66,64 +88,92 @@ def test_dict_diff(old, new, diff):
 
 
 @pytest.mark.parametrize(
-    ("statuses", "result", "etags_sent"),
+    ("statuses", "expected_status", "expected_body"),
     [
-        pytest.param([200], _ok({"a": 1}, "7"), ["5"], id="ok"),
-        pytest.param(
-            [304], motu._HttpResult(304, "Not Modified", "7"), ["5"], id="304"
-        ),
-        pytest.param(
-            [500, 200], _ok({"a": 1}, "7"), ["5", None], id="retry-drops-etag"
-        ),
-        pytest.param([500, 500], None, ["5", None], id="gives-up"),
+        pytest.param([200], 200, {"a": 1}, id="ok"),
+        pytest.param([304], 304, None, id="304"),
+        pytest.param([500, 200], 200, {"a": 1}, id="retry-drops-etag"),
+        pytest.param([500, 500], None, None, id="gives-up"),
     ],
 )
-async def test_http_client_request(statuses, result, etags_sent):
+async def test_http_client_request(
+    motu_server, motu_http, statuses, expected_status, expected_body
+):
     """The server answers with `statuses` in order and records the If-None-Match
-    header of each attempt. The client sends ETag 5 and may retry once."""
-    seen = []
-
-    async def handler(request):
-        seen.append(request.headers.get("If-None-Match"))
-        status = statuses[len(seen) - 1]
-        if status == 200:
-            return web.json_response({"a": 1}, headers={"ETag": "7"})
-        return web.Response(status=status, headers={"ETag": "7"})
-
-    app = web.Application()
-    app.router.add_get("/datastore", handler)
-    http = motu.HTTPClient(retry_interval=0, connector_limit=1)
-    async with TestServer(app) as server:
-        await http.start()
-        try:
-            url = str(server.make_url("/datastore"))
-            assert await http.request(url, etag="5", retries=1) == result
-        finally:
-            await http.close()
-    assert seen == etags_sent
+    header of each attempt. The client sends ETag 5 and may retry once, and a
+    retry drops the ETag. A success carries the stored data and the server's
+    ETag; giving up returns None."""
+    motu_server.datastore = {"a": 1}
+    motu_server.statuses = list(statuses)
+    url = f"http://{motu_server.host}:{motu_server.port}/datastore"
+    result = await motu_http.request(url, etag="5", retries=1)
+    expected = None
+    if expected_status is not None:
+        reason = "OK" if expected_status == 200 else "Not Modified"
+        expected = motu._HttpResult(
+            expected_status, reason, motu_server.etag, expected_body
+        )
+    assert result == expected
+    etags_sent = ["5"] if len(statuses) == 1 else ["5", None]
+    assert motu_server.etags_sent == etags_sent
 
 
-async def test_http_client_request_ends_when_closed_between_attempts(caplog):
+async def test_http_client_request_ends_when_closed_between_attempts(
+    motu_server, motu_http, caplog
+):
     """A close() after a failed attempt ends the request with None instead of
     retrying."""
-    attempts = 0
 
-    async def handler(_request):
-        nonlocal attempts
-        attempts += 1
-        await http.close()
-        return web.Response(status=500)
+    async def close_client() -> None:
+        await motu_http.close()
 
-    app = web.Application()
-    app.router.add_get("/datastore", handler)
-    http = motu.HTTPClient(retry_interval=0, connector_limit=1)
-    async with TestServer(app) as server:
-        await http.start()
-        url = str(server.make_url("/datastore"))
-        with caplog.at_level(logging.INFO, logger="motu"):
-            assert await http.request(url) is None
-    assert attempts == 1
+    motu_server.statuses = [500]
+    motu_server.before_response = close_client
+    url = f"http://{motu_server.host}:{motu_server.port}/datastore"
+    with caplog.at_level(logging.INFO, logger="motu"):
+        assert await motu_http.request(url) is None
+    assert motu_server.requests == [("GET", "/datastore")]
     assert f"HTTP request to {url} ended; the session was closed" in caplog.messages
+
+
+async def test_fake_motu_server_refresh_returns_the_datastore(
+    motu_server, motu_datastore
+):
+    motu_server.datastore.update({MUTE_PATH: 1.0})
+    assert await motu_datastore.refresh() == {MUTE_PATH: 1.0}
+    assert motu_datastore.data == {MUTE_PATH: 1.0}
+
+
+@pytest.mark.parametrize(
+    "change_during_long_poll",
+    [
+        pytest.param(False, id="unchanged-times-out"),
+        pytest.param(True, id="changed-while-waiting"),
+    ],
+)
+async def test_fake_motu_server_long_poll(
+    motu_server, motu_datastore, change_during_long_poll
+):
+    """A refresh with the current ETag waits. It returns None when nothing
+    changes before the long-poll timeout, and the change when one arrives."""
+    motu_server.long_poll_timeout = 0.05
+    motu_server.datastore.update({MUTE_PATH: 0.0})
+    await motu_datastore.refresh()
+
+    async def change() -> None:
+        await asyncio.sleep(0.01)
+        await motu_server.change_datastore({MUTE_PATH: 1.0})
+
+    task = asyncio.create_task(change()) if change_during_long_poll else None
+    diff = await motu_datastore.refresh()
+    if task is not None:
+        await task
+    assert diff == ({MUTE_PATH: 1.0} if change_during_long_poll else None)
+
+
+async def test_fake_motu_server_write_is_stored(motu_server, motu_datastore):
+    assert await motu_datastore.set(MUTE_PATH, 1.0) == 1.0
+    assert motu_server.datastore == {MUTE_PATH: 1.0}
 
 
 # ---------------------------------------------------------------------------

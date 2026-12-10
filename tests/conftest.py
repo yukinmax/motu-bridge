@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 import raw_panel
-from fakes import FakeHTTP, FakeStore, PanelServer, RecordingHandler, RecordingPanel
+from fakes import (
+    FakeHTTP,
+    FakeMotuServer,
+    FakeStore,
+    PanelServer,
+    RecordingHandler,
+    RecordingPanel,
+)
 from helpers import (
     RAW_PANEL_EMPTY_TOPOLOGY_LINE,
     RAW_PANEL_MODEL_LINE,
@@ -97,6 +104,15 @@ def short_availability_report_settle_delay(monkeypatch) -> None:
     """A short wait before the panel reports the controls that appeared in its
     map, so that a test waits for it without slowing the suite."""
     monkeypatch.setattr(raw_panel, "_AVAILABILITY_REPORT_SETTLE_DELAY", 0.02)
+
+
+@pytest.fixture
+async def motu_server() -> AsyncIterator[FakeMotuServer]:
+    """A FakeMotuServer, the MOTU's HTTP API, listening on a free local port."""
+    server = FakeMotuServer()
+    await server.start()
+    yield server
+    await server.stop()
 
 
 @pytest.fixture
