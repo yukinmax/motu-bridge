@@ -1,4 +1,4 @@
-"""App shutdown, with the MOTU and the panel replaced by idle stand-ins."""
+"""App startup and shutdown, with the MOTU and the panel replaced by idle stand-ins."""
 
 import asyncio
 import time
@@ -7,15 +7,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 import api
+import supervisors
 from helpers import wait_forever
 
-LOOPS = (
-    (api.panel_supervisor, "run"),
-    (api.motu_ds, "poll"),
-    (api.motu_ms, "poll"),
-)
-# What run_loops stops, besides cancelling the loops.
-STOPPABLE = (api.motu_ds, api.motu_ms)
+MOTU_ENDPOINTS = (api.motu_ds, api.motu_ms)
 # Quart's shutdown timeout for these tests. A shutdown that waits for the loops
 # takes this long, and one that stops them takes a fraction of it.
 SHUTDOWN_TIMEOUT = 2
@@ -34,14 +29,16 @@ async def fail(*_args, **_kwargs) -> None:
 @pytest.fixture
 def idle_app(monkeypatch) -> None:
     """The app with no MOTU or panel behind it: startup does no I/O and every
-    loop idles."""
-    for endpoint in (api.motu_ds, api.motu_ms):
+    loop idles. The real MOTU supervisor runs over idle endpoints, and the panel
+    supervisor idles."""
+    for endpoint in MOTU_ENDPOINTS:
         monkeypatch.setattr(endpoint, "refresh", AsyncMock())
-    for owner, name in LOOPS:
-        monkeypatch.setattr(owner, name, idle)
-    # stop() is final, so restore the flags it sets.
-    for owner in STOPPABLE:
-        monkeypatch.setattr(owner, "_stopped", False)
+        monkeypatch.setattr(endpoint, "poll", idle)
+    monkeypatch.setattr(api.panel_supervisor, "run", idle)
+    # The MOTU supervisor stays synced, so each test starts with a new one.
+    monkeypatch.setattr(
+        api, "motu_supervisor", supervisors.MotuSupervisor(*MOTU_ENDPOINTS)
+    )
     monkeypatch.setitem(
         api.app.config, "BACKGROUND_TASK_SHUTDOWN_TIMEOUT", SHUTDOWN_TIMEOUT
     )
@@ -58,7 +55,25 @@ async def run_app() -> float:
 @pytest.mark.usefixtures("idle_app")
 async def test_shutdown_stops_the_loops_at_once():
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
-    assert all(owner._stopped for owner in STOPPABLE)
+
+
+@pytest.mark.usefixtures("idle_app")
+async def test_the_panel_supervisor_starts_after_the_motu_sync(monkeypatch):
+    """Startup syncs both MOTU endpoints without handling the changes, and the
+    panel supervisor starts after that."""
+    synced_at_panel_supervisor_start: list[bool] = []
+
+    async def run_panel_supervisor() -> None:
+        synced_at_panel_supervisor_start.append(
+            all(endpoint.refresh.await_count for endpoint in MOTU_ENDPOINTS)
+        )
+        await wait_forever()
+
+    monkeypatch.setattr(api.panel_supervisor, "run", run_panel_supervisor)
+    assert await run_app() < SHUTDOWN_TIMEOUT / 2
+    assert synced_at_panel_supervisor_start == [True]
+    for endpoint in MOTU_ENDPOINTS:
+        endpoint.refresh.assert_awaited_once_with(handle_changes=False)
 
 
 @pytest.mark.usefixtures("idle_app")

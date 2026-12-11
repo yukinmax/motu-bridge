@@ -189,7 +189,7 @@ def _panel_controller(
     """A PanelController with the default scales and meters over http, loaded
     with meters_data."""
     meters = motu.Meters(
-        http, host="motu", port=80, refresh_timeout=None, refresh_retries=None
+        http, host="motu", port=80, refresh_timeout=None, idle_interval=0
     )
     meters.data = dict(meters_data or {})
     return binding.PanelController(
@@ -218,9 +218,9 @@ async def controller(
         host="motu",
         port=80,
         refresh_timeout=None,
-        refresh_retries=None,
         mutate_timeout=None,
         mutate_retries=None,
+        mutate_retry_interval=0,
     )
     ds.data = store.data
     feedback = _panel_controller(FEEDBACK, panel=ready_panel, datastore=ds, http=http)

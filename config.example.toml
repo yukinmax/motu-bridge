@@ -38,17 +38,13 @@ log_level = "INFO"
 # polling loop (0 = no timeout). The MOTU holds a long-poll for about 10 seconds.
 motu_refresh_timeout = 15
 
-# Retries for a failed MOTU refresh request, at startup and in the polling loop
-# (-1 = forever, 0 = do not retry)
-motu_refresh_retries = -1
-
 # Seconds to wait for a write to the MOTU to complete (0 = no timeout), and how
 # many times to retry a failed write (0 = do not retry, -1 = forever)
 motu_mutate_timeout = 2
 motu_mutate_retries = 0
 
-# Seconds between retries of a failed MOTU request
-motu_retry_interval = 10
+# Seconds between retries of a failed write to the MOTU
+motu_mutate_retry_interval = 10
 
 # Maximum simultaneous HTTP connections to the MOTU
 motu_connector_limit = 10

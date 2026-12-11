@@ -270,6 +270,63 @@ class FakeSupervisedPanel:
             await self._script_used_up.wait()
 
 
+@dataclass(frozen=True)
+class EndpointCall:
+    """What one refresh() or poll() of a FakeSupervisedEndpoint does: it makes
+    refreshes successful refreshes, then raises error, or returns when error is
+    None."""
+
+    refreshes: int = 0
+    error: Exception | None = None
+
+
+class FakeSupervisedEndpoint:
+    """A supervisors.SupervisedEndpoint that plays a script of EndpointCalls,
+    one per refresh() or poll(). Once the script is used up, the call waits
+    until it is canceled.
+
+    Records each call in calls, as "refresh" with its handle_changes value or
+    as "poll", and the calls that were canceled in canceled_calls.
+    """
+
+    def __init__(self, base_path: str, *script: EndpointCall) -> None:
+        self.base_path = base_path
+        self.successful_refreshes = 0
+        self.calls: list[tuple[str, bool] | str] = []
+        self.canceled_calls: list[str] = []
+        self._script = list(script)
+        self._script_used_up = asyncio.Event()
+
+    async def refresh(self, *, handle_changes: bool = True) -> dict | None:
+        self.calls.append(("refresh", handle_changes))
+        await self._run_next_call("refresh")
+        return None
+
+    async def poll(self) -> None:
+        self.calls.append("poll")
+        await self._run_next_call("poll")
+
+    async def _run_next_call(self, name: str) -> None:
+        """Run the next scripted call, or wait until canceled when the script is
+        used up. name is the call recorded in canceled_calls."""
+        try:
+            if not self._script:
+                self._script_used_up.set()
+                await wait_forever()
+            call = self._script.pop(0)
+            self.successful_refreshes += call.refreshes
+            if call.error is not None:
+                raise call.error
+        except asyncio.CancelledError:
+            self.canceled_calls.append(name)
+            raise
+
+    async def wait_until_script_used_up(self) -> None:
+        """Wait until every call in the script has been made."""
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            await self._script_used_up.wait()
+
+
 class FakeMotuServer:
     """A local HTTP server standing in for the MOTU, with its ETag long-poll
     and write behavior.

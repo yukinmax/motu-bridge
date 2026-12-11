@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import math
+from collections.abc import Coroutine
+from typing import Any
 
 from aioprometheus import MetricsMiddleware
 from aioprometheus.asgi.quart import metrics
@@ -42,26 +44,24 @@ if settings.log_level != "INFO":
 
 app = Quart("MOTU API")
 app.config["BACKGROUND_TASK_SHUTDOWN_TIMEOUT"] = settings.shutdown_timeout
-motu_http_client = motu.HTTPClient(
-    retry_interval=settings.motu_retry_interval,
-    connector_limit=settings.motu_connector_limit,
-)
+motu_http_client = motu.HTTPClient(connector_limit=settings.motu_connector_limit)
 motu_ds = motu.DataStore(
     motu_http_client,
     host=settings.motu_host,
     port=settings.motu_port,
     refresh_timeout=settings.motu_refresh_timeout,
-    refresh_retries=settings.motu_refresh_retries,
     mutate_timeout=settings.motu_mutate_timeout,
     mutate_retries=settings.motu_mutate_retries,
+    mutate_retry_interval=settings.motu_mutate_retry_interval,
 )
 motu_ms = motu.Meters(
     motu_http_client,
     host=settings.motu_host,
     port=settings.motu_port,
     refresh_timeout=settings.motu_refresh_timeout,
-    refresh_retries=settings.motu_refresh_retries,
+    idle_interval=settings.meters_idle_interval,
 )
+motu_supervisor = supervisors.MotuSupervisor(motu_ds, motu_ms)
 skaarhoj_panel = raw_panel.RawPanel(
     host=settings.panel_host,
     port=settings.panel_port,
@@ -112,32 +112,31 @@ def _log_loop_failure(task: asyncio.Task) -> None:
         logger.error("Background loop %s failed", task.get_name(), exc_info=error)
 
 
-async def run_loops() -> None:
-    """Run the panel supervisor and the MOTU loops until the app shuts down.
+def _start_loop(coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task:
+    loop = asyncio.create_task(coro, name=name)
+    loop.add_done_callback(_log_loop_failure)
+    return loop
 
-    The supervisor connects the panel in the background and runs the panel
-    loops while it is connected, so startup does not wait for the panel. It
-    closes the panel connection when it is cancelled.
+
+async def run_loops() -> None:
+    """Run the MOTU and panel supervisors until the app shuts down.
+
+    The MOTU supervisor syncs and polls the MOTU, and startup waits until it
+    has synced. The panel supervisor starts after that, so the panel gets the
+    MOTU state from the start. It connects the panel in the background and runs
+    the panel loops while it is connected, so startup does not wait for the
+    panel. It closes the panel connection when it is canceled.
 
     Quart waits for its background tasks to end before it runs after_serving,
     so loops stopped there would always run out the shutdown timeout. This task
     owns them instead, and ends them as soon as Quart sets shutdown_event.
     """
-    loops = [
-        asyncio.create_task(coro, name=name)
-        for name, coro in (
-            ("panel supervisor", panel_supervisor.run()),
-            ("datastore poll", motu_ds.poll(diff_check=False)),
-            ("meters poll", motu_ms.poll(idle_interval=settings.meters_idle_interval)),
-        )
-    ]
-    for loop in loops:
-        loop.add_done_callback(_log_loop_failure)
+    loops = [_start_loop(motu_supervisor.run(), "MOTU supervisor")]
     try:
+        await motu_supervisor.wait_synced()
+        loops.append(_start_loop(panel_supervisor.run(), "panel supervisor"))
         await app.shutdown_event.wait()
     finally:
-        motu_ds.stop()
-        motu_ms.stop()
         for loop in loops:
             loop.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
@@ -146,10 +145,9 @@ async def run_loops() -> None:
 @app.before_serving
 async def startup() -> None:
     await motu_http_client.start()
-    await motu_ds.refresh(handle_changes=False)
-    await motu_ms.refresh(handle_changes=False)
-    logger.info("Initial data refresh has completed")
     app.add_background_task(run_loops)
+    await motu_supervisor.wait_synced()
+    logger.info("Initial data refresh has completed")
 
 
 @app.after_serving

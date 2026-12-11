@@ -47,13 +47,14 @@ class Settings(BaseSettings):
     log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
 
     # MOTU HTTP client
-    # Apply to every refresh() request, at startup and in the poll loop.
+    # Applies to every refresh() request, at startup and in the poll loop.
     # The MOTU holds a long-poll for ~10 s.
     motu_refresh_timeout: Timeout = 15
-    motu_refresh_retries: Retries = -1
+    # Apply to writes only. Refreshes have no retry settings: the MOTU
+    # supervisor starts a failed poll again.
     motu_mutate_timeout: Timeout = 2
     motu_mutate_retries: Retries = 0
-    motu_retry_interval: Interval = 10
+    motu_mutate_retry_interval: Interval = 10
     motu_connector_limit: Annotated[int, Field(ge=1)] = 10
     meters_idle_interval: Interval = 0.2
 

@@ -1,14 +1,25 @@
-"""PanelSupervisor: connecting the panel, backing off and reconnecting."""
+"""PanelSupervisor: connecting the panel, backing off and reconnecting.
+MotuSupervisor: syncing and polling the MOTU, backing off and polling again."""
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from fakes import FailingDrain, FakeSupervisedPanel, PanelAttempt
+import supervisors
+from fakes import (
+    EndpointCall,
+    FailingDrain,
+    FakeSupervisedEndpoint,
+    FakeSupervisedPanel,
+    PanelAttempt,
+)
 from helpers import (
+    METER_PATH,
+    MUTE_PATH,
     RAW_PANEL_SESSION_START_LINES,
     SUPERVISOR_MAX_RETRY_INTERVAL,
     SUPERVISOR_MIN_RETRY_INTERVAL,
@@ -16,6 +27,7 @@ from helpers import (
     raw_panel_sent_line,
     wait_forever,
 )
+from motu import MotuRefreshError
 
 REFUSED = PanelAttempt(connects=False, connect_error=ConnectionRefusedError("no"))
 LOST_BEFORE_READY = PanelAttempt(lost=True)
@@ -30,6 +42,23 @@ REQUESTS_LOOP_RAISES_WHEN_READY = replace(REQUESTS_LOOP_RAISES, ready=True)
 BUFFERS_LOOP_RETURNS = PanelAttempt(ending_loop="process_buffers")
 RETRY_MESSAGE = "Next connection attempt in %s s"
 LOST_MESSAGE = "Connection to %s:%s was lost (%s)"
+MOTU_SYNCS = EndpointCall(refreshes=1)
+MOTU_REQUEST_FAILS = EndpointCall(error=MotuRefreshError("down"))
+MOTU_REQUEST_FAILS_AFTER_REFRESHING = replace(MOTU_REQUEST_FAILS, refreshes=1)
+MOTU_RAISES_UNEXPECTEDLY = EndpointCall(error=RuntimeError("boom"))
+MOTU_RAISES_UNEXPECTEDLY_AFTER_REFRESHING = replace(
+    MOTU_RAISES_UNEXPECTEDLY, refreshes=1
+)
+MOTU_POLL_RETURNS = EndpointCall()
+MOTU_RETRY_MESSAGE = "Next MOTU %s poll in %s s (consecutive failures: %s)"
+# MotuSupervisor's retry interval for these tests, in seconds.
+MOTU_POLL_TEST_RETRY_INTERVAL = 0.001
+# What supervise_motu yields: it starts a MotuSupervisor for a datastore and
+# meters, and returns it with the task that runs it.
+type StartMotuSupervisor = Callable[
+    [supervisors.SupervisedEndpoint, supervisors.SupervisedEndpoint],
+    tuple[supervisors.MotuSupervisor, asyncio.Task],
+]
 
 
 def retry_delays(caplog) -> list[float]:
@@ -47,6 +76,36 @@ def supervisor_failure_logs(
         for r in caplog.records
         if r.name == "supervisors" and r.levelno != logging.INFO
     ]
+
+
+def motu_consecutive_failures(caplog) -> list[int]:
+    """The consecutive failure counts the MOTU supervisor logged before it
+    waited the retry interval."""
+    return [r.args[2] for r in caplog.records if r.msg == MOTU_RETRY_MESSAGE]
+
+
+@pytest.fixture
+async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
+    """Start a MotuSupervisor for a datastore and meters as a task, with the
+    test retry interval. The tasks still running are canceled at teardown."""
+    monkeypatch.setattr(
+        supervisors, "MOTU_POLL_RETRY_INTERVAL", MOTU_POLL_TEST_RETRY_INTERVAL
+    )
+    tasks: list[asyncio.Task] = []
+
+    def start(
+        datastore: supervisors.SupervisedEndpoint,
+        meters: supervisors.SupervisedEndpoint,
+    ) -> tuple[supervisors.MotuSupervisor, asyncio.Task]:
+        supervisor = supervisors.MotuSupervisor(datastore, meters)
+        task = asyncio.create_task(supervisor.run(), name="MOTU supervisor")
+        tasks.append(task)
+        return supervisor, task
+
+    yield start
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -312,3 +371,187 @@ async def test_cancelling_the_supervisor_closes_the_connection(
         await supervisor
     assert (panel_client.connected, panel_client._writer) == (False, None)
     assert panel_client.info["model"] is None
+
+
+# ---------------------------------------------------------------------------
+# MotuSupervisor with scripted FakeSupervisedEndpoints
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("script", "failures"),
+    [
+        pytest.param([MOTU_REQUEST_FAILS] * 3, [1, 2, 3], id="failed-syncs-back-off"),
+        pytest.param(
+            [MOTU_SYNCS, MOTU_REQUEST_FAILS, MOTU_REQUEST_FAILS],
+            [1],
+            id="a-poll-failing-after-the-sync-starts-again-at-once",
+        ),
+        pytest.param(
+            [
+                MOTU_SYNCS,
+                *[MOTU_REQUEST_FAILS] * 3,
+                MOTU_REQUEST_FAILS_AFTER_REFRESHING,
+                MOTU_REQUEST_FAILS,
+            ],
+            [1, 2, 1],
+            id="a-poll-that-refreshed-starts-the-count-over",
+        ),
+        pytest.param(
+            [
+                MOTU_SYNCS,
+                MOTU_RAISES_UNEXPECTEDLY_AFTER_REFRESHING,
+                MOTU_RAISES_UNEXPECTEDLY,
+            ],
+            [1, 2],
+            id="unexpected-errors-keep-backing-off",
+        ),
+        pytest.param(
+            [MOTU_SYNCS, MOTU_POLL_RETURNS],
+            [1],
+            id="a-poll-that-returns-backs-off",
+        ),
+    ],
+)
+async def test_motu_poll_retries(supervise_motu, caplog, script, failures):
+    caplog.set_level(logging.INFO, logger="supervisors")
+    datastore = FakeSupervisedEndpoint("datastore", *script)
+    meters = FakeSupervisedEndpoint("meters", MOTU_SYNCS)
+    supervise_motu(datastore, meters)
+    await datastore.wait_until_script_used_up()
+    assert motu_consecutive_failures(caplog) == failures
+
+
+async def test_motu_sync_refreshes_without_handling_changes_until_it_succeeds(
+    supervise_motu,
+):
+    datastore = FakeSupervisedEndpoint(
+        "datastore", MOTU_REQUEST_FAILS, MOTU_SYNCS, MOTU_REQUEST_FAILS
+    )
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_SYNCS))
+    await datastore.wait_until_script_used_up()
+    assert datastore.calls == [
+        ("refresh", False),
+        ("refresh", False),
+        "poll",
+        "poll",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("call", "logged"),
+    [
+        pytest.param(
+            MOTU_REQUEST_FAILS,
+            [(logging.WARNING, "Polling MOTU datastore failed (down)", None)],
+            id="request-fails",
+        ),
+        pytest.param(
+            MOTU_RAISES_UNEXPECTEDLY,
+            [
+                (
+                    logging.ERROR,
+                    "Polling MOTU datastore failed unexpectedly",
+                    RuntimeError,
+                )
+            ],
+            id="raises-unexpectedly",
+        ),
+        pytest.param(
+            MOTU_POLL_RETURNS,
+            [(logging.ERROR, "Polling MOTU datastore ended unexpectedly", None)],
+            id="poll-returns",
+        ),
+    ],
+)
+async def test_an_ended_motu_poll_is_logged(supervise_motu, caplog, call, logged):
+    """A failed request is expected, so it is logged without a traceback. Any
+    other ending is a bug, logged with its traceback if it raised."""
+    caplog.set_level(logging.DEBUG, logger="supervisors")
+    datastore = FakeSupervisedEndpoint("datastore", MOTU_SYNCS, call)
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_SYNCS))
+    await datastore.wait_until_script_used_up()
+    assert supervisor_failure_logs(caplog) == logged
+
+
+async def test_a_failing_motu_endpoint_does_not_stop_the_other(supervise_motu):
+    datastore = FakeSupervisedEndpoint(
+        "datastore", MOTU_SYNCS, MOTU_RAISES_UNEXPECTEDLY, MOTU_RAISES_UNEXPECTEDLY
+    )
+    meters = FakeSupervisedEndpoint("meters", MOTU_SYNCS)
+    supervise_motu(datastore, meters)
+    await datastore.wait_until_script_used_up()
+    await meters.wait_until_script_used_up()
+    assert (meters.calls, meters.canceled_calls) == ([("refresh", False), "poll"], [])
+
+
+@pytest.mark.parametrize(
+    ("datastore_script", "meters_script", "synced"),
+    [
+        pytest.param([MOTU_SYNCS], [], False, id="datastore-synced"),
+        pytest.param([], [MOTU_SYNCS], False, id="meters-synced"),
+        pytest.param([MOTU_SYNCS], [MOTU_SYNCS], True, id="both-synced"),
+    ],
+)
+async def test_wait_synced_waits_for_both_motu_endpoints(
+    supervise_motu, datastore_script, meters_script, synced
+):
+    datastore = FakeSupervisedEndpoint("datastore", *datastore_script)
+    meters = FakeSupervisedEndpoint("meters", *meters_script)
+    supervisor, _ = supervise_motu(datastore, meters)
+    await datastore.wait_until_script_used_up()
+    await meters.wait_until_script_used_up()
+    waiting = asyncio.create_task(supervisor.wait_synced())
+    await asyncio.wait({waiting}, timeout=0.01)
+    assert waiting.done() is synced
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("script", "canceled_call"),
+    [
+        pytest.param([], "refresh", id="canceled-while-syncing"),
+        pytest.param([MOTU_SYNCS], "poll", id="canceled-while-polling"),
+    ],
+)
+async def test_canceling_the_motu_supervisor_ends_both_loops(
+    supervise_motu, script, canceled_call
+):
+    endpoints = [FakeSupervisedEndpoint(name, *script) for name in ("a", "b")]
+    _, task = supervise_motu(*endpoints)
+    for endpoint in endpoints:
+        await endpoint.wait_until_script_used_up()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [e.canceled_calls for e in endpoints] == [[canceled_call]] * 2
+
+
+# ---------------------------------------------------------------------------
+# MotuSupervisor with a real DataStore and Meters and a FakeMotuServer
+# ---------------------------------------------------------------------------
+
+
+async def test_a_motu_sync_recovers_after_a_failed_request(
+    motu_server, motu_datastore, motu_meters, supervise_motu, caplog
+):
+    """The failed sync is retried after the retry interval and loads the
+    MOTU state. A short long poll frees the one HTTP connection for it."""
+    caplog.set_level(logging.INFO, logger="supervisors")
+    motu_server.long_poll_timeout = 0.01
+    motu_server.datastore = {MUTE_PATH: 1.0}
+    motu_server.meters = {f"{METER_PATH}/0": [1, 2]}
+    motu_server.statuses = [500]
+    supervisor, _ = supervise_motu(motu_datastore, motu_meters)
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        await supervisor.wait_synced()
+    assert motu_datastore.data == {MUTE_PATH: 1.0}
+    assert motu_meters.data == {
+        f"{METER_PATH}/0": [1, 2],
+        f"{METER_PATH}/peaks": [1, 2],
+    }
+    assert [level for level, _, _ in supervisor_failure_logs(caplog)] == [
+        logging.WARNING
+    ]
+    assert motu_consecutive_failures(caplog) == [1]
