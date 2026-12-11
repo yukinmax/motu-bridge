@@ -57,9 +57,9 @@ def test_example_config_loads(monkeypatch):
         pytest.param("motu_port", 0, id="port-zero"),
         pytest.param("panel_port", 65536, id="port-too-high"),
         pytest.param("log_level", "LOUD", id="unknown-log-level"),
-        pytest.param("motu_retry_interval", -1, id="negative-interval"),
+        pytest.param("motu_mutate_retry_interval", -1, id="negative-interval"),
         pytest.param("motu_refresh_timeout", -1, id="negative-timeout"),
-        pytest.param("motu_refresh_retries", -2, id="retries-below-minus-one"),
+        pytest.param("motu_mutate_retries", -2, id="retries-below-minus-one"),
         pytest.param("shutdown_timeout", 0, id="shutdown-timeout-zero"),
         pytest.param(
             "panel_connect_retry_min_interval",
@@ -99,8 +99,8 @@ def test_panel_connect_retry_min_interval_may_be_one_second():
 
 
 def test_zero_timeout_and_minus_one_retries_mean_none():
-    settings = Settings(motu_refresh_timeout=0, motu_refresh_retries=-1)
-    assert (settings.motu_refresh_timeout, settings.motu_refresh_retries) == (
+    settings = Settings(motu_refresh_timeout=0, motu_mutate_retries=-1)
+    assert (settings.motu_refresh_timeout, settings.motu_mutate_retries) == (
         None,
         None,
     )
@@ -128,6 +128,8 @@ def test_environment_overrides_the_config_file(monkeypatch, tmp_path):
             "panel_connect_retry_interval",
             id="renamed-panel-connect-retry-interval",
         ),
+        pytest.param("motu_refresh_retries", id="retired-motu-refresh-retries"),
+        pytest.param("motu_retry_interval", id="renamed-motu-retry-interval"),
     ],
 )
 def test_unknown_key_in_the_config_file_is_rejected(monkeypatch, tmp_path, key):

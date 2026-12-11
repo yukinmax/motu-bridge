@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import motu
 import raw_panel
 from fakes import (
     FakeHTTP,
@@ -113,6 +114,40 @@ async def motu_server() -> AsyncIterator[FakeMotuServer]:
     await server.start()
     yield server
     await server.stop()
+
+
+@pytest.fixture
+async def motu_http() -> AsyncIterator[motu.HTTPClient]:
+    http = motu.HTTPClient(connector_limit=1)
+    await http.start()
+    yield http
+    await http.close()
+
+
+@pytest.fixture
+def motu_datastore(motu_server, motu_http) -> motu.DataStore:
+    """A DataStore that talks to the fake MOTU server over real HTTP."""
+    return motu.DataStore(
+        motu_http,
+        host=motu_server.host,
+        port=motu_server.port,
+        refresh_timeout=None,
+        mutate_timeout=2,
+        mutate_retries=0,
+        mutate_retry_interval=0,
+    )
+
+
+@pytest.fixture
+def motu_meters(motu_server, motu_http) -> motu.Meters:
+    """Meters that talk to the fake MOTU server over real HTTP."""
+    return motu.Meters(
+        motu_http,
+        host=motu_server.host,
+        port=motu_server.port,
+        refresh_timeout=None,
+        idle_interval=0,
+    )
 
 
 @pytest.fixture

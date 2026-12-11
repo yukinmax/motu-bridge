@@ -46,10 +46,11 @@ flowchart TB
     Prom["Prometheus"] -->|"GET /metrics"| API
 ```
 
-The application is wired together in `src/api.py`. At startup it opens the shared HTTP session, loads an initial snapshot of the MOTU datastore and meters, and starts one background task that runs the panel supervisor and the datastore and meter polling. The panel supervisor connects to the panel in the background and runs the loops for panel I/O and buffered hardware-change processing while the panel is connected. On shutdown that task stops the loops as soon as the server begins to shut down.
+The application is wired together in `src/api.py`. At startup it opens the shared HTTP session and starts one background task that runs the MOTU supervisor and, once the MOTU supervisor has loaded an initial snapshot of the MOTU datastore and meters, the panel supervisor. Startup waits for that snapshot. The panel supervisor connects to the panel in the background and runs the loops for panel I/O and buffered hardware-change processing while the panel is connected. On shutdown that task stops the loops as soon as the server begins to shut down.
 
 - `RawPanel` owns the TCP connection to the panel. It parses panel messages, debounces hardware changes, handles sleep/wake, and builds the panel's JSON messages.
 - `PanelSupervisor` keeps the panel connected and is the only code that connects and disconnects it. It retries a failed connection attempt after a wait that doubles up to a maximum, runs the panel loops while the panel is connected, and closes a lost connection before it connects again. It also closes the connection on shutdown.
+- `MotuSupervisor` loads the initial MOTU snapshot and keeps the datastore and meters polled, each in its own loop, so a failure in one never stops the other. A poll that had reached the MOTU before its request failed starts again at once, and other failures are retried every 5 seconds, so startup waits until the MOTU is reachable or `startup_timeout` runs out.
 - `DataStore` and `Meters` long-poll the MOTU's `datastore` and `meters` HTTP endpoints using ETags, and keep a local copy of the state. `DataStore` also writes values back to the device.
 - `MixerService` reads and writes MOTU mixer controls. It validates values against the control specifications and converts levels between scales. The REST API and the panel share one instance.
 - `MotuController` translates panel events into mixer writes and toggles through `MixerService`, so panel input gets the same validation, limits and rounding as the REST API.
@@ -91,7 +92,7 @@ The application is wired together in `src/api.py`. At startup it opens the share
 │   ├── mappings.py                HWC to MOTU path control table and MOTU path to panel feedback table
 │   ├── motu.py                    Async HTTP client, MOTU datastore and meters long-polling
 │   ├── raw_panel.py               SKAARHOJ RAW panel TCP client and message builders
-│   ├── supervisors.py             Panel supervisor
+│   ├── supervisors.py             Panel and MOTU supervisors
 │   ├── settings.py                Layered settings (environment, TOML file, defaults)
 │   └── hypercorn_config.py        Hypercorn settings (bind address, log level, startup timeout, log propagation)
 └── tests/                         pytest suite, with a trimmed MOTU datastore as its fixture
@@ -137,10 +138,9 @@ Conventions used by the settings:
 | Environment variable | TOML key | Default | Description |
 | --- | --- | --- | --- |
 | `MOTU_BRIDGE_MOTU_REFRESH_TIMEOUT` | `motu_refresh_timeout` | `15` | Seconds to wait for each refresh request to the MOTU, at startup and in the polling loop. The MOTU holds a long-poll request for about 10 seconds. `0` waits indefinitely. |
-| `MOTU_BRIDGE_MOTU_REFRESH_RETRIES` | `motu_refresh_retries` | `-1` | Retries for a failed refresh request to the MOTU, at startup and in the polling loop. `-1` retries forever, so startup waits until the MOTU is reachable. `0` does not retry. |
 | `MOTU_BRIDGE_MOTU_MUTATE_TIMEOUT` | `motu_mutate_timeout` | `2` | Seconds to wait for a write to the MOTU to complete. `0` waits indefinitely. |
 | `MOTU_BRIDGE_MOTU_MUTATE_RETRIES` | `motu_mutate_retries` | `0` | Retries for a failed write to the MOTU. `0` does not retry, and `-1` retries forever. |
-| `MOTU_BRIDGE_MOTU_RETRY_INTERVAL` | `motu_retry_interval` | `10` | Seconds between retries of a failed MOTU request |
+| `MOTU_BRIDGE_MOTU_MUTATE_RETRY_INTERVAL` | `motu_mutate_retry_interval` | `10` | Seconds between retries of a failed write to the MOTU |
 | `MOTU_BRIDGE_MOTU_CONNECTOR_LIMIT` | `motu_connector_limit` | `10` | Maximum simultaneous HTTP connections to the MOTU |
 | `MOTU_BRIDGE_METERS_IDLE_INTERVAL` | `meters_idle_interval` | `0.2` | Seconds between meter polls while all meters are silent |
 

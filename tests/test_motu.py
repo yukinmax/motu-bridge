@@ -2,13 +2,13 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+import time
 
 import pytest
 
 import motu
 from fakes import RecordingHandler
-from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH
+from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH, WAIT_TIMEOUT
 
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
 
@@ -38,9 +38,9 @@ def datastore(http, recorder) -> motu.DataStore:
         host="motu",
         port=80,
         refresh_timeout=None,
-        refresh_retries=None,
         mutate_timeout=2,
         mutate_retries=0,
+        mutate_retry_interval=0,
     )
     ds.add_change_handler(recorder)
     return ds
@@ -48,45 +48,9 @@ def datastore(http, recorder) -> motu.DataStore:
 
 @pytest.fixture
 def meters(http, recorder) -> motu.Meters:
-    ms = motu.Meters(
-        http, host="motu", port=80, refresh_timeout=None, refresh_retries=None
-    )
+    ms = motu.Meters(http, host="motu", port=80, refresh_timeout=None, idle_interval=0)
     ms.add_change_handler(recorder)
     return ms
-
-
-@pytest.fixture
-async def motu_http() -> AsyncIterator[motu.HTTPClient]:
-    http = motu.HTTPClient(retry_interval=0, connector_limit=1)
-    await http.start()
-    yield http
-    await http.close()
-
-
-@pytest.fixture
-def motu_datastore(motu_server, motu_http) -> motu.DataStore:
-    """A DataStore that talks to the fake MOTU server over real HTTP."""
-    return motu.DataStore(
-        motu_http,
-        host=motu_server.host,
-        port=motu_server.port,
-        refresh_timeout=None,
-        refresh_retries=0,
-        mutate_timeout=2,
-        mutate_retries=0,
-    )
-
-
-@pytest.fixture
-def motu_meters(motu_server, motu_http) -> motu.Meters:
-    """Meters that talk to the fake MOTU server over real HTTP."""
-    return motu.Meters(
-        motu_http,
-        host=motu_server.host,
-        port=motu_server.port,
-        refresh_timeout=None,
-        refresh_retries=0,
-    )
 
 
 @pytest.fixture
@@ -170,6 +134,29 @@ async def test_http_client_request_ends_when_closed_between_attempts(
 
 
 @pytest.mark.parametrize(
+    ("retries", "gives_up_logged"),
+    [
+        pytest.param(0, False, id="no-retries"),
+        pytest.param(2, True, id="retries"),
+    ],
+)
+async def test_http_client_request_waits_between_retries_and_logs_giving_up(
+    motu_server, motu_http, caplog, retries, gives_up_logged
+):
+    """Every attempt fails. The client waits retry_interval before each retry,
+    and logs an error for giving up only when it retried."""
+    motu_server.statuses = [500] * (retries + 1)
+    url = f"http://{motu_server.host}:{motu_server.port}/datastore"
+    started = time.perf_counter()
+    with caplog.at_level(logging.WARNING, logger="motu"):
+        result = await motu_http.request(url, retries=retries, retry_interval=0.05)
+    assert result is None
+    assert len(motu_server.requests) == retries + 1
+    assert time.perf_counter() - started >= 0.05 * retries * 0.9
+    assert (f"Maximum retries reached for {url}" in caplog.messages) is gives_up_logged
+
+
+@pytest.mark.parametrize(
     ("motu_endpoint", "stored", "expected"),
     [
         pytest.param("datastore", {MUTE_PATH: 1.0}, {MUTE_PATH: 1.0}, id="datastore"),
@@ -242,6 +229,34 @@ async def test_fake_motu_server_write_is_stored(motu_server, motu_datastore):
     assert motu_server.datastore == {MUTE_PATH: 1.0}
 
 
+@pytest.mark.parametrize(
+    ("statuses", "cancel", "ending"),
+    [
+        pytest.param([], True, asyncio.CancelledError, id="canceled"),
+        pytest.param([500], False, motu.MotuRefreshError, id="request-failed"),
+    ],
+)
+async def test_poll_ends_only_with_an_exception(
+    motu_server, motu_datastore, caplog, statuses, cancel, ending
+):
+    """A failed request ends the poll in one attempt, without an error of its
+    own, and a canceled poll ends canceled. Either way the poll logs that it
+    stopped."""
+    caplog.set_level(logging.INFO, logger="motu")
+    motu_server.statuses = list(statuses)
+    poll = asyncio.create_task(motu_datastore.poll())
+    await asyncio.sleep(0)
+    if cancel:
+        poll.cancel()
+    with pytest.raises(ending):
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            await poll
+    assert caplog.messages[-1] == (
+        f"Stopped polling MOTU datastore ({motu_server.host}:{motu_server.port})"
+    )
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
 # ---------------------------------------------------------------------------
 # Change handlers
 # ---------------------------------------------------------------------------
@@ -282,6 +297,7 @@ async def test_datastore_set_patches_and_notifies(datastore, http, recorder):
             "method": "PATCH",
             "data": f'json={{"{MUTE_PATH}": 1.0}}'.encode(),
             "retries": 0,
+            "retry_interval": 0,
             "attempt_timeout": 2,
         }
     ]
@@ -337,11 +353,13 @@ async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder
     assert recorder.changes == [({"b": 3}, "datastore", None)]
 
 
-async def test_datastore_refresh_failure_drops_the_etag(datastore, http):
+async def test_datastore_refresh_failure_raises_and_drops_the_etag(datastore, http):
     http.responses = [_ok({"a": 1}, "1"), None]
     await datastore.refresh()
-    assert await datastore.refresh() is None
+    with pytest.raises(motu.MotuRefreshError):
+        await datastore.refresh()
     assert datastore.etag is None
+    assert [r["retries"] for r in http.requests] == [0, 0]
 
 
 # ---------------------------------------------------------------------------

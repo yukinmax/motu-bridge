@@ -69,16 +69,18 @@ class _HttpResult:
         return self._body
 
 
+class MotuRefreshError(Exception):
+    """A refresh request to the MOTU failed. The request logged the reason."""
+
+
 class HTTPClient:
     """Shared aiohttp session with retries and Motu-oriented defaults."""
 
     def __init__(
         self,
         *,
-        retry_interval: float,
         connector_limit: int,
     ) -> None:
-        self._retry_interval = retry_interval
         self._connector_limit = connector_limit
         self._session: aiohttp.ClientSession | None = None
 
@@ -117,6 +119,7 @@ class HTTPClient:
         method: str = "GET",
         data: bytes | str | None = None,
         retries: int | None = None,
+        retry_interval: float = 0.0,
         attempt_timeout: float | None = None,
     ) -> _HttpResult | None:
         """Send a request, retrying failed attempts.
@@ -125,9 +128,10 @@ class HTTPClient:
         body). Returns None when the request failed: any other status or a
         connection error or timeout counts as a failed attempt, which is retried
         up to `retries` times (None retries forever) with `retry_interval`
-        seconds between attempts. Retries never send the ETag. Also returns
-        None, without retrying, if the client is not started or is closed
-        while waiting to retry.
+        seconds between attempts. Retries never send the ETag. Giving up after
+        retries logs an error, and with `retries` 0 only the failed attempt is
+        logged. Also returns None, without retrying, if the client is not
+        started or is closed while waiting to retry.
         """
         headers: dict[str, str] = {}
         if etag:
@@ -175,9 +179,10 @@ class HTTPClient:
             # keep failing. Retry without it to fetch the full state.
             headers.pop("If-None-Match", None)
             if retries is not None and attempt > retries:
-                logger.error("Maximum retries reached for %s", url)
+                if retries:
+                    logger.error("Maximum retries reached for %s", url)
                 return None
-            await asyncio.sleep(self._retry_interval)
+            await asyncio.sleep(retry_interval)
 
 
 class _Endpoint:
@@ -190,16 +195,16 @@ class _Endpoint:
         host: str,
         port: int,
         refresh_timeout: float | None,
-        refresh_retries: int | None,
+        idle_interval: float = 0.0,
     ) -> None:
-        """Timeout and retries apply to every refresh() request, both the
-        initial one at startup and those made by poll(). None means no
-        timeout / unlimited retries."""
+        """refresh_timeout applies to every refresh() request, None meaning no
+        timeout. poll() waits idle_interval seconds between refreshes while
+        the endpoint is idle."""
         self.http = http
         self.host = host
         self.port = port
         self.refresh_timeout = refresh_timeout
-        self.refresh_retries = refresh_retries
+        self.idle_interval = idle_interval
         self.base_path = ""
         # Names this endpoint's changes in on_change(feed=...).
         self.feed = ""
@@ -207,8 +212,9 @@ class _Endpoint:
         self.etag: str | None = None
         self.client_id: int | None = None
         self.data: dict = {}
+        # Refreshes that got an answer from the MOTU, 304 included.
+        self.successful_refreshes = 0
         self._change_handlers = ChangeHandlers()
-        self._stopped = False
 
     @property
     def idle(self) -> bool:
@@ -217,16 +223,17 @@ class _Endpoint:
     def _url(self) -> str:
         return f"http://{self.host}:{self.port}/{self.base_path}"
 
-    def stop(self) -> None:
-        """Signal poll loops to exit on next iteration."""
-        self._stopped = True
-
     async def refresh(
         self,
         *,
         diff_check: bool = False,
         handle_changes: bool = True,
     ) -> dict | None:
+        """Fetch the changes since the last refresh, in one attempt, and pass
+        them to the change handlers unless handle_changes is False. Returns
+        them, or None when nothing changed. Raises MotuRefreshError and drops
+        the ETag when the request fails, so the next refresh fetches the full
+        state: the MOTU resets its ETag sequence on reboot."""
         params: dict = {}
         if self.refresh_params:
             params.update(self.refresh_params)
@@ -236,12 +243,13 @@ class _Endpoint:
             self._url(),
             params=params,
             etag=self.etag,
-            retries=self.refresh_retries,
+            retries=0,
             attempt_timeout=self.refresh_timeout,
         )
         if response is None:
             self.etag = None
-            return None
+            raise MotuRefreshError(f"request to {self._url()} failed")
+        self.successful_refreshes += 1
         if response.status_code == 304:
             logger.debug("Not modified: %s", self.base_path)
             return None
@@ -268,32 +276,24 @@ class _Endpoint:
     def get(self, path: str) -> Any | None:
         return self.data.get(path)
 
-    async def poll(
-        self,
-        *,
-        diff_check: bool = True,
-        handle_changes: bool = True,
-        idle_interval: float = 0.0,
-    ) -> None:
+    async def poll(self) -> None:
+        """Refresh until canceled or a refresh raises, which ends the poll with
+        that exception for its supervisor to start it again."""
         logger.info("Polling MOTU %s (%s:%s)...", self.base_path, self.host, self.port)
-        while not self._stopped:
-            try:
+        try:
+            while True:
                 started = time.perf_counter()
-                diff = await self.refresh(
-                    diff_check=diff_check,
-                    handle_changes=handle_changes,
-                )
-                interval = 0.0 if (diff or not self.idle) else idle_interval
+                diff = await self.refresh()
+                interval = 0.0 if (diff or not self.idle) else self.idle_interval
                 wait = max(0, interval - (time.perf_counter() - started))
                 await asyncio.sleep(wait)
-            except asyncio.CancelledError:
-                break
-        logger.info(
-            "Stopped polling MOTU %s (%s:%s)",
-            self.base_path,
-            self.host,
-            self.port,
-        )
+        finally:
+            logger.info(
+                "Stopped polling MOTU %s (%s:%s)",
+                self.base_path,
+                self.host,
+                self.port,
+            )
 
     def add_change_handler(
         self, handler: ChangeHandler, *, feeds: Collection[str] | None = None
@@ -309,19 +309,14 @@ class DataStore(_Endpoint):
         host: str,
         port: int,
         refresh_timeout: float | None,
-        refresh_retries: int | None,
         mutate_timeout: float | None,
         mutate_retries: int | None,
+        mutate_retry_interval: float,
     ) -> None:
-        super().__init__(
-            http,
-            host=host,
-            port=port,
-            refresh_timeout=refresh_timeout,
-            refresh_retries=refresh_retries,
-        )
+        super().__init__(http, host=host, port=port, refresh_timeout=refresh_timeout)
         self.mutate_timeout = mutate_timeout
         self.mutate_retries = mutate_retries
+        self.mutate_retry_interval = mutate_retry_interval
         self.base_path = "datastore"
         self.feed = FEED_DATASTORE
         self.client_id = generate_client_id()
@@ -344,6 +339,7 @@ class DataStore(_Endpoint):
             method="PATCH",
             data=data,
             retries=self.mutate_retries,
+            retry_interval=self.mutate_retry_interval,
             attempt_timeout=self.mutate_timeout,
         )
         # 204 has no body, so the sent value is the result. 200 is accepted
@@ -365,14 +361,14 @@ class Meters(_Endpoint):
         host: str,
         port: int,
         refresh_timeout: float | None,
-        refresh_retries: int | None,
+        idle_interval: float,
     ) -> None:
         super().__init__(
             http,
             host=host,
             port=port,
             refresh_timeout=refresh_timeout,
-            refresh_retries=refresh_retries,
+            idle_interval=idle_interval,
         )
         self.base_path = "meters"
         self.feed = FEED_METERS
