@@ -17,6 +17,20 @@ def _ok(body: dict, etag: str = "1") -> motu._HttpResult:
     return motu._HttpResult(200, "OK", etag, body)
 
 
+async def _set_in_datastore(datastore, _http) -> None:
+    await datastore.set(MUTE_PATH, 1.0)
+
+
+async def _refresh_datastore(datastore, http) -> None:
+    http.responses = [_ok({"a": 1})]
+    await datastore.refresh()
+
+
+async def _refresh_meters(meters, http) -> None:
+    http.responses = [_ok({f"{METER_PATH}/0": [1, 2]})]
+    await meters.refresh()
+
+
 @pytest.fixture
 def datastore(http, recorder) -> motu.DataStore:
     ds = motu.DataStore(
@@ -61,6 +75,25 @@ def motu_datastore(motu_server, motu_http) -> motu.DataStore:
         mutate_timeout=2,
         mutate_retries=0,
     )
+
+
+@pytest.fixture
+def motu_meters(motu_server, motu_http) -> motu.Meters:
+    """Meters that talk to the fake MOTU server over real HTTP."""
+    return motu.Meters(
+        motu_http,
+        host=motu_server.host,
+        port=motu_server.port,
+        refresh_timeout=None,
+        refresh_retries=0,
+    )
+
+
+@pytest.fixture
+def motu_endpoint(request, motu_datastore, motu_meters) -> motu._Endpoint:
+    """The fake-server endpoint named by an indirect "datastore" or "meters"
+    parameter."""
+    return motu_datastore if request.param == "datastore" else motu_meters
 
 
 # ---------------------------------------------------------------------------
@@ -136,12 +169,25 @@ async def test_http_client_request_ends_when_closed_between_attempts(
     assert f"HTTP request to {url} ended; the session was closed" in caplog.messages
 
 
-async def test_fake_motu_server_refresh_returns_the_datastore(
-    motu_server, motu_datastore
+@pytest.mark.parametrize(
+    ("motu_endpoint", "stored", "expected"),
+    [
+        pytest.param("datastore", {MUTE_PATH: 1.0}, {MUTE_PATH: 1.0}, id="datastore"),
+        pytest.param(
+            "meters",
+            {f"{METER_PATH}/0": [1, 2]},
+            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/peaks": [1, 2]},
+            id="meters",
+        ),
+    ],
+    indirect=["motu_endpoint"],
+)
+async def test_fake_motu_server_refresh_returns_the_stored_data(
+    motu_server, motu_endpoint, stored, expected
 ):
-    motu_server.datastore.update({MUTE_PATH: 1.0})
-    assert await motu_datastore.refresh() == {MUTE_PATH: 1.0}
-    assert motu_datastore.data == {MUTE_PATH: 1.0}
+    getattr(motu_server, motu_endpoint.base_path).update(stored)
+    assert await motu_endpoint.refresh() == expected
+    assert motu_endpoint.data == expected
 
 
 @pytest.mark.parametrize(
@@ -151,24 +197,44 @@ async def test_fake_motu_server_refresh_returns_the_datastore(
         pytest.param(True, id="changed-while-waiting"),
     ],
 )
+@pytest.mark.parametrize(
+    ("motu_endpoint", "before", "after", "expected"),
+    [
+        pytest.param(
+            "datastore",
+            {MUTE_PATH: 0.0},
+            {MUTE_PATH: 1.0},
+            {MUTE_PATH: 1.0},
+            id="datastore",
+        ),
+        pytest.param(
+            "meters",
+            {f"{METER_PATH}/0": [0, 0]},
+            {f"{METER_PATH}/0": [1, 2]},
+            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/peaks": [1, 2]},
+            id="meters",
+        ),
+    ],
+    indirect=["motu_endpoint"],
+)
 async def test_fake_motu_server_long_poll(
-    motu_server, motu_datastore, change_during_long_poll
+    motu_server, motu_endpoint, before, after, expected, change_during_long_poll
 ):
     """A refresh with the current ETag waits. It returns None when nothing
     changes before the long-poll timeout, and the change when one arrives."""
     motu_server.long_poll_timeout = 0.05
-    motu_server.datastore.update({MUTE_PATH: 0.0})
-    await motu_datastore.refresh()
+    getattr(motu_server, motu_endpoint.base_path).update(before)
+    await motu_endpoint.refresh()
 
     async def change() -> None:
         await asyncio.sleep(0.01)
-        await motu_server.change_datastore({MUTE_PATH: 1.0})
+        await motu_server.change(motu_endpoint.base_path, after)
 
     task = asyncio.create_task(change()) if change_during_long_poll else None
-    diff = await motu_datastore.refresh()
+    diff = await motu_endpoint.refresh()
     if task is not None:
         await task
-    assert diff == ({MUTE_PATH: 1.0} if change_during_long_poll else None)
+    assert diff == (expected if change_during_long_poll else None)
 
 
 async def test_fake_motu_server_write_is_stored(motu_server, motu_datastore):
@@ -179,20 +245,6 @@ async def test_fake_motu_server_write_is_stored(motu_server, motu_datastore):
 # ---------------------------------------------------------------------------
 # Change handlers
 # ---------------------------------------------------------------------------
-
-
-async def _set_in_datastore(datastore, _http) -> None:
-    await datastore.set(MUTE_PATH, 1.0)
-
-
-async def _refresh_datastore(datastore, http) -> None:
-    http.responses = [_ok({"a": 1})]
-    await datastore.refresh()
-
-
-async def _refresh_meters(meters, http) -> None:
-    http.responses = [_ok({f"{METER_PATH}/0": [1, 2]})]
-    await meters.refresh()
 
 
 @pytest.mark.parametrize(

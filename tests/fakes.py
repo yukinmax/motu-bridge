@@ -327,10 +327,11 @@ class FakeMotuServer:
         assert self._server is not None
         return self._server.port
 
-    async def change_datastore(self, changes: dict[str, Any]) -> None:
-        """Change datastore values from outside, as a front-panel turn does."""
+    async def change(self, store: str, changes: dict[str, Any]) -> None:
+        """Change values of store ("datastore" or "meters") from outside, as a
+        front-panel turn does."""
         async with self._changed:
-            self.datastore.update(changes)
+            getattr(self, store).update(changes)
             self._etag += 1
             self._changed.notify_all()
 
