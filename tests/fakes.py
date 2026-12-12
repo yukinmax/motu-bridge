@@ -285,20 +285,20 @@ class FakeSupervisedEndpoint:
     one per refresh() or poll(). Once the script is used up, the call waits
     until it is canceled.
 
-    Records each call in calls, as "refresh" with its handle_changes value or
-    as "poll", and the calls that were canceled in canceled_calls.
+    Records each call in calls, as "refresh" or "poll", and the calls that were
+    canceled in canceled_calls.
     """
 
     def __init__(self, base_path: str, *script: EndpointCall) -> None:
         self.base_path = base_path
         self.successful_refreshes = 0
-        self.calls: list[tuple[str, bool] | str] = []
+        self.calls: list[str] = []
         self.canceled_calls: list[str] = []
         self._script = list(script)
         self._script_used_up = asyncio.Event()
 
-    async def refresh(self, *, handle_changes: bool = True) -> dict | None:
-        self.calls.append(("refresh", handle_changes))
+    async def refresh(self) -> dict | None:
+        self.calls.append("refresh")
         await self._run_next_call("refresh")
         return None
 

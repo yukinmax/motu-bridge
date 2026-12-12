@@ -8,7 +8,7 @@ import struct
 import time
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, override
 
 import aiohttp
 
@@ -188,6 +188,9 @@ class HTTPClient:
 class _Endpoint:
     """A MOTU HTTP endpoint, long-polled with ETags; keeps a local copy of its data."""
 
+    # Whether every response holds the full state, not only the changes.
+    _sends_full_state: bool = False
+
     def __init__(
         self,
         http: HTTPClient,
@@ -212,6 +215,9 @@ class _Endpoint:
         self.etag: str | None = None
         self.client_id: int | None = None
         self.data: dict = {}
+        # Set by the first refresh that stores data, so that the local copy is
+        # something to compare the next refresh with.
+        self._has_baseline = False
         # Refreshes that got an answer from the MOTU, 304 included.
         self.successful_refreshes = 0
         self._change_handlers = ChangeHandlers()
@@ -223,26 +229,31 @@ class _Endpoint:
     def _url(self) -> str:
         return f"http://{self.host}:{self.port}/{self.base_path}"
 
-    async def refresh(
-        self,
-        *,
-        diff_check: bool = False,
-        handle_changes: bool = True,
-    ) -> dict | None:
+    async def refresh(self) -> dict | None:
         """Fetch the changes since the last refresh, in one attempt, and pass
-        them to the change handlers unless handle_changes is False. Returns
-        them, or None when nothing changed. Raises MotuRefreshError and drops
-        the ETag when the request fails, so the next refresh fetches the full
-        state: the MOTU resets its ETag sequence on reboot."""
+        them to the change handlers. Returns them, or None when nothing
+        changed. Raises MotuRefreshError and drops the ETag when the request
+        fails, so the next refresh fetches the full state: the MOTU resets its
+        ETag sequence on reboot.
+
+        A response that holds the full state is diffed against the local copy,
+        so only what differs from it counts as changed: either the endpoint
+        always sends its full state, or the request had no ETag. A response to
+        a request with an ETag otherwise holds the changes already.
+
+        The first refresh that stores data is not passed to the change
+        handlers: there is nothing to compare it with, and the panel seeds
+        itself from the snapshot."""
         params: dict = {}
         if self.refresh_params:
             params.update(self.refresh_params)
         params["client"] = self.client_id
 
+        sent_etag = self.etag
         response = await self.http.request(
             self._url(),
             params=params,
-            etag=self.etag,
+            etag=sent_etag,
             retries=0,
             attempt_timeout=self.refresh_timeout,
         )
@@ -255,7 +266,10 @@ class _Endpoint:
             return None
 
         payload = response.json() or {}
-        data_diff = dict_diff(self.data, payload) if diff_check else payload
+        if self._sends_full_state or sent_etag is None:
+            data_diff = dict_diff(self.data, payload)
+        else:
+            data_diff = payload
 
         etag = response.etag
         if etag:
@@ -265,13 +279,21 @@ class _Endpoint:
                 "Missing ETag on %s response",
                 self.base_path,
             )
-        if data_diff:
-            self.data.update(data_diff)
-            logger.debug("Modified: %s -> %s", self.base_path, data_diff)
-            if handle_changes:
-                await self._change_handlers.on_change(data_diff, feed=self.feed)
-            return data_diff
-        return None
+        if not data_diff:
+            return None
+        self.data.update(data_diff)
+        logger.debug("Modified: %s -> %s", self.base_path, data_diff)
+        data_diff = self._with_derived_changes(data_diff)
+        had_baseline = self._has_baseline
+        self._has_baseline = True
+        if had_baseline:
+            await self._change_handlers.on_change(data_diff, feed=self.feed)
+        return data_diff
+
+    def _with_derived_changes(self, data_diff: dict) -> dict:
+        """data_diff, stored in the local copy, with the changes that follow
+        from it, such as the meter peaks."""
+        return data_diff
 
     def get(self, path: str) -> Any | None:
         return self.data.get(path)
@@ -354,6 +376,8 @@ class DataStore(_Endpoint):
 
 
 class Meters(_Endpoint):
+    _sends_full_state = True
+
     def __init__(
         self,
         http: HTTPClient,
@@ -415,20 +439,8 @@ class Meters(_Endpoint):
                 continue
             return
 
-    async def refresh(
-        self,
-        *,
-        diff_check: bool = True,
-        handle_changes: bool = True,
-    ) -> dict | None:
-        data_diff = await super().refresh(
-            diff_check=diff_check,
-            handle_changes=False,
-        )
-        if data_diff:
-            self._set_current_index(data_diff)
-            data_diff.update(self._update_peaks())
-            if handle_changes:
-                await self._change_handlers.on_change(data_diff, feed=self.feed)
-            return data_diff
-        return None
+    @override
+    def _with_derived_changes(self, data_diff: dict) -> dict:
+        self._set_current_index(data_diff)
+        data_diff.update(self._update_peaks())
+        return data_diff

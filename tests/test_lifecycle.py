@@ -59,8 +59,8 @@ async def test_shutdown_stops_the_loops_at_once():
 
 @pytest.mark.usefixtures("idle_app")
 async def test_the_panel_supervisor_starts_after_the_motu_sync(monkeypatch):
-    """Startup syncs both MOTU endpoints without handling the changes, and the
-    panel supervisor starts after that."""
+    """Startup syncs both MOTU endpoints, and the panel supervisor starts after
+    that."""
     synced_at_panel_supervisor_start: list[bool] = []
 
     async def run_panel_supervisor() -> None:
@@ -73,7 +73,7 @@ async def test_the_panel_supervisor_starts_after_the_motu_sync(monkeypatch):
     assert await run_app() < SHUTDOWN_TIMEOUT / 2
     assert synced_at_panel_supervisor_start == [True]
     for endpoint in MOTU_ENDPOINTS:
-        endpoint.refresh.assert_awaited_once_with(handle_changes=False)
+        endpoint.refresh.assert_awaited_once_with()
 
 
 @pytest.mark.usefixtures("idle_app")

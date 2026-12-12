@@ -22,12 +22,19 @@ async def _set_in_datastore(datastore, _http) -> None:
 
 
 async def _refresh_datastore(datastore, http) -> None:
-    http.responses = [_ok({"a": 1})]
+    """The first refresh seeds the datastore, the second one changes it."""
+    http.responses = [_ok({"a": 1}), _ok({"a": 2}, "2")]
+    await datastore.refresh()
     await datastore.refresh()
 
 
 async def _refresh_meters(meters, http) -> None:
-    http.responses = [_ok({f"{METER_PATH}/0": [1, 2]})]
+    """The first refresh seeds the meters, the second one changes them."""
+    http.responses = [
+        _ok({f"{METER_PATH}/0": [1, 2]}),
+        _ok({f"{METER_PATH}/0": [3, 4]}, "2"),
+    ]
+    await meters.refresh()
     await meters.refresh()
 
 
@@ -340,17 +347,38 @@ async def test_datastore_set_rejected(datastore, http, recorder):
 
 
 async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder):
+    """The first refresh seeds the local copy without notifying anyone."""
     http.responses = [
         _ok({"a": 1, "b": 2}, "1"),
-        _ok({"a": 1, "b": 3}, "2"),
+        _ok({"b": 3}, "2"),
         NOT_MODIFIED,
     ]
-    assert await datastore.refresh(handle_changes=False) == {"a": 1, "b": 2}
-    assert await datastore.refresh(diff_check=True) == {"b": 3}
+    assert await datastore.refresh() == {"a": 1, "b": 2}
+    assert recorder.changes == []
+    assert await datastore.refresh() == {"b": 3}
     assert await datastore.refresh() is None
     assert [r["etag"] for r in http.requests] == [None, "1", "2"]
     assert datastore.data == {"a": 1, "b": 3}
     assert recorder.changes == [({"b": 3}, "datastore", None)]
+
+
+async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
+    datastore, http, recorder
+):
+    """A failed refresh drops the ETag, so the next one fetches the full state,
+    and only what differs from the local copy is passed on."""
+    http.responses = [
+        _ok({"a": 1, "b": 2}, "1"),
+        None,
+        _ok({"a": 1, "b": 3, "c": 4}, "5"),
+    ]
+    await datastore.refresh()
+    with pytest.raises(motu.MotuRefreshError):
+        await datastore.refresh()
+    assert await datastore.refresh() == {"b": 3, "c": 4}
+    assert [r["etag"] for r in http.requests] == [None, "1", None]
+    assert datastore.data == {"a": 1, "b": 3, "c": 4}
+    assert recorder.changes == [({"b": 3, "c": 4}, "datastore", None)]
 
 
 async def test_datastore_refresh_failure_raises_and_drops_the_etag(datastore, http):
@@ -398,10 +426,15 @@ def test_meters_idle(meters, data, idle):
     assert meters.idle is idle
 
 
-async def test_meters_refresh_adds_peaks_and_notifies(meters, http, recorder):
-    http.responses = [_ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]})]
-    diff = await meters.refresh()
-    assert diff == {
+async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
+    meters, http, recorder
+):
+    """The first refresh seeds the meters, with their peaks, without notifying."""
+    http.responses = [
+        _ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}),
+        _ok({f"{METER_PATH}/1": [3, 5]}, "2"),
+    ]
+    assert await meters.refresh() == {
         f"{METER_PATH}/0": [1, 2],
         f"{METER_PATH}/1": [3, 0],
         f"{METER_PATH}/peaks": [3, 2],
@@ -411,4 +444,8 @@ async def test_meters_refresh_adds_peaks_and_notifies(meters, http, recorder):
         "meters": METER_PATH,
         "client": meters.client_id,
     }
+    assert recorder.changes == []
+    diff = await meters.refresh()
+    assert diff == {f"{METER_PATH}/1": [3, 5], f"{METER_PATH}/peaks": [3, 5]}
+    assert meters.current_index == 1
     assert recorder.changes == [(diff, "meters", None)]
