@@ -135,7 +135,7 @@ class SupervisedEndpoint(Protocol):
     base_path: str
     successful_refreshes: int
 
-    async def refresh(self, *, handle_changes: bool = True) -> dict | None: ...
+    async def refresh(self) -> dict | None: ...
 
     async def poll(self) -> None: ...
 
@@ -145,9 +145,9 @@ class MotuSupervisor:
     poll again after it ends, until run() is canceled. Each endpoint has its
     own loop, so a failure in one never stops the other.
 
-    An endpoint is synced by its first successful refresh, which does not pass
-    the changes to the change handlers; wait_synced() waits for both. Its
-    polls start after that.
+    An endpoint is synced by its first successful refresh; wait_synced() waits
+    for both. Its polls start after that. Whether a refresh passes its changes
+    to the change handlers is up to the endpoint.
 
     A poll that fails with MotuRefreshError after a successful refresh is
     started again at once. Any other ending, and a failure before a
@@ -201,7 +201,7 @@ class MotuSupervisor:
         when the MOTU is unreachable."""
         try:
             if not synced.is_set():
-                await endpoint.refresh(handle_changes=False)
+                await endpoint.refresh()
                 synced.set()
             await endpoint.poll()
         except MotuRefreshError as e:

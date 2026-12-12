@@ -422,20 +422,15 @@ async def test_motu_poll_retries(supervise_motu, caplog, script, failures):
     assert motu_consecutive_failures(caplog) == failures
 
 
-async def test_motu_sync_refreshes_without_handling_changes_until_it_succeeds(
-    supervise_motu,
-):
+async def test_motu_sync_is_retried_until_it_succeeds(supervise_motu):
+    """The sync refresh is repeated after it fails, and polling starts after it
+    succeeds."""
     datastore = FakeSupervisedEndpoint(
         "datastore", MOTU_REQUEST_FAILS, MOTU_SYNCS, MOTU_REQUEST_FAILS
     )
     supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_SYNCS))
     await datastore.wait_until_script_used_up()
-    assert datastore.calls == [
-        ("refresh", False),
-        ("refresh", False),
-        "poll",
-        "poll",
-    ]
+    assert datastore.calls == ["refresh", "refresh", "poll", "poll"]
 
 
 @pytest.mark.parametrize(
@@ -482,7 +477,7 @@ async def test_a_failing_motu_endpoint_does_not_stop_the_other(supervise_motu):
     supervise_motu(datastore, meters)
     await datastore.wait_until_script_used_up()
     await meters.wait_until_script_used_up()
-    assert (meters.calls, meters.canceled_calls) == ([("refresh", False), "poll"], [])
+    assert (meters.calls, meters.canceled_calls) == (["refresh", "poll"], [])
 
 
 @pytest.mark.parametrize(
