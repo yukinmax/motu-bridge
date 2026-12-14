@@ -196,9 +196,11 @@ async def test_http_client_request_waits_between_retries_and_logs_only_at_debug(
     motu_server.statuses = [500] * (retries + 1)
     url = f"http://{motu_server.host}:{motu_server.port}/datastore"
     started = time.perf_counter()
-    with caplog.at_level(logging.INFO, logger="motu"):
-        with pytest.raises(motu.MotuRequestError):
-            await motu_http.request(url, retries=retries, retry_interval=0.05)
+    with (
+        caplog.at_level(logging.INFO, logger="motu"),
+        pytest.raises(motu.MotuRequestError),
+    ):
+        await motu_http.request(url, retries=retries, retry_interval=0.05)
     assert len(motu_server.requests) == retries + 1
     assert time.perf_counter() - started >= 0.05 * retries * 0.9
     assert caplog.records == []
