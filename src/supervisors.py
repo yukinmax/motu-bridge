@@ -212,15 +212,24 @@ class _EndpointPoller:
     attempt after MOTU_POLL_RETRY_INTERVAL. A run of failed attempts is one
     outage, logged by an OutageLog: it ends when a refresh succeeds."""
 
-    def __init__(self, endpoint: SupervisedEndpoint) -> None:
+    def __init__(
+        self,
+        endpoint: SupervisedEndpoint,
+        *,
+        starts_after: asyncio.Event | None = None,
+    ) -> None:
+        """starts_after, when given, is waited for before the first attempt."""
         self.name = f"MOTU {endpoint.base_path} poll"
         # Set by the first successful refresh.
         self.synced = asyncio.Event()
         self._endpoint = endpoint
+        self._starts_after = starts_after
         self._outage = OutageLog(self.name)
 
     async def run(self) -> None:
         """Attempt, and attempt again after a failure, until canceled."""
+        if self._starts_after is not None:
+            await self._starts_after.wait()
         while True:
             error = None
             try:
@@ -249,7 +258,9 @@ class _EndpointPoller:
 class MotuSupervisor:
     """Syncs the MOTU datastore and meters, keeps them polled, and starts
     again after a poll ends, until run() is canceled. Each endpoint has its own
-    poller, so a failure in one never stops the other.
+    poller, so a failure in one never stops the other. The meters poller starts
+    only after the datastore poller has synced, because the post-fader meter
+    scaling reads the fader and mute values from the datastore.
 
     Each attempt refreshes the endpoint, then polls it. An endpoint is synced
     by its first successful refresh; wait_synced() waits for both. Whether a
@@ -263,7 +274,9 @@ class MotuSupervisor:
     def __init__(
         self, datastore: SupervisedEndpoint, meters: SupervisedEndpoint
     ) -> None:
-        self._pollers = [_EndpointPoller(datastore), _EndpointPoller(meters)]
+        datastore_poller = _EndpointPoller(datastore)
+        meters_poller = _EndpointPoller(meters, starts_after=datastore_poller.synced)
+        self._pollers = [datastore_poller, meters_poller]
 
     async def run(self) -> None:
         """Keep both endpoints polled until canceled."""
