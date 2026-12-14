@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.11.0](https://github.com/yukinmax/motu-bridge/compare/v0.10.2...v0.11.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* motu_refresh_retries is removed, and motu_retry_interval is renamed to motu_mutate_retry_interval.
+* panel settings have no defaults, and panel_brightness = [leds, oleds] replaces the two brightness keys.
+
+### Bug Fixes
+
+* Clearer 404s for mix URLs that are not a control ([#84](https://github.com/yukinmax/motu-bridge/issues/84)) ([dde49fc](https://github.com/yukinmax/motu-bridge/commit/dde49fc195a864492ac25938147e487b8e8d5091))
+* Keep the MOTU polls running after an error ([#88](https://github.com/yukinmax/motu-bridge/issues/88)) ([cba1687](https://github.com/yukinmax/motu-bridge/commit/cba1687222f55f0f1b282c63758ad60ff9f20334))
+* Leave unset panel settings to the panel ([#85](https://github.com/yukinmax/motu-bridge/issues/85)) ([fdae7c9](https://github.com/yukinmax/motu-bridge/commit/fdae7c93aaf15383faab7329f14801c5f817adf6))
+* Log a MOTU or panel outage once, not on every attempt ([#93](https://github.com/yukinmax/motu-bridge/issues/93)) ([3f88c47](https://github.com/yukinmax/motu-bridge/commit/3f88c47d1f6d583bbc92fc414a94c8ff07abe88c))
+* Pass MOTU changes made during an outage to the panel ([#89](https://github.com/yukinmax/motu-bridge/issues/89)) ([ceacdd4](https://github.com/yukinmax/motu-bridge/commit/ceacdd4b79717dbc45f2913d8cc2ac12d8b50327))
+* Treat unreadable mix/ctrls specs as read-only ([#82](https://github.com/yukinmax/motu-bridge/issues/82)) ([45ad1f6](https://github.com/yukinmax/motu-bridge/commit/45ad1f6bff5010d407525cd2276a4b788dd813f5))
+
 ## [0.10.2](https://github.com/yukinmax/motu-bridge/compare/v0.10.1...v0.10.2) (2026-12-08)
 
 
