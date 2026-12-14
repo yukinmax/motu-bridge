@@ -1,5 +1,5 @@
 # --- Stage 1: Build dependencies ---
-FROM ghcr.io/astral-sh/uv:python3.14-alpine@sha256:e45332f90ff68d9eacd5b165575c484ef339c139597423bf0b455ba08c6cd331 AS builder
+FROM ghcr.io/astral-sh/uv:python3.14-alpine@sha256:939f6e694d1d2e8c753d0b141c360aa626ebff2d1de977479b4648a0fec1dca7 AS builder
 
 # Set working directory and configure environment variables
 WORKDIR /app
