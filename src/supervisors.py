@@ -95,7 +95,7 @@ class SupervisedPanel(Protocol):
 
 class PanelSupervisor:
     """Connects the panel, runs its loops while it is connected, and connects it
-    again after the connection is lost, until run() is cancelled. It is the
+    again after the connection is lost, until run() is canceled. It is the
     only caller of the panel's connect() and disconnect(), and it closes every
     connection, also a lost one or one cut short by cancellation, before it
     connects again or ends.
@@ -125,7 +125,7 @@ class PanelSupervisor:
         self._outage = OutageLog(self._subject)
 
     async def run(self) -> None:
-        """Keep the panel connected until cancelled."""
+        """Keep the panel connected until canceled."""
         retry_interval = self._min_retry_interval
         while True:
             error = None
