@@ -529,7 +529,7 @@ async def test_errors_rejected(client, store, method, url, body):
     before = dict(store.data)
     assert await request(client, method, url, body) == (
         502,
-        {"error": f"MOTU did not accept the change to {_path(url)}"},
+        {"error": f"MOTU did not accept the change to {_path(url)} (down)"},
     )
     assert store.data == before
 

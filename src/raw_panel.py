@@ -8,6 +8,7 @@ import socket
 import time
 from collections.abc import Collection
 
+from errors import describe_error
 from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
@@ -372,7 +373,7 @@ class RawPanel:
 
         Only one caller connects and disconnects (supervisors.PanelSupervisor),
         and it closes the previous connection with disconnect() first."""
-        logger.info("Connecting to %s:%s...", self.host, self.port)
+        logger.debug("Connecting to %s:%s...", self.host, self.port)
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port),
             timeout=self.connect_timeout,
@@ -434,7 +435,7 @@ class RawPanel:
             except OSError as e:
                 logger.warning(
                     "Can't close the connection gracefully (%s); aborting transport",
-                    type(e).__name__,
+                    describe_error(e),
                 )
                 logger.debug("%r", e)
                 transport = writer.transport
@@ -457,9 +458,9 @@ class RawPanel:
         """Report that send() or receive() found the connection lost on stream:
         wake wait_lost() and mark the panel not connected and not ready at once.
         The connection stays open until disconnect() closes it. Logs one warning
-        with reason, such as "EOF" or "ConnectionResetError on send". A loss
-        found again, or on a connection that disconnect() has already closed, is
-        ignored and not logged."""
+        with reason, such as "EOF", "Connection reset by peer on send" or
+        "ConnectionResetError on send". A loss found again, or on a connection
+        that disconnect() has already closed, is ignored and not logged."""
         if self._lost_event.is_set() or stream not in (self._reader, self._writer):
             return
         logger.warning(
@@ -597,7 +598,7 @@ class RawPanel:
         except OSError as e:
             logger.debug("Message was not delivered: %s", payload)
             logger.debug("%r", e)
-            self._connection_lost(writer, f"{type(e).__name__} on send")
+            self._connection_lost(writer, f"{describe_error(e)} on send")
             return False
         return True
 
@@ -613,7 +614,7 @@ class RawPanel:
             raw_record = await reader.readline()
         except OSError as e:
             logger.debug("%r", e)
-            self._connection_lost(reader, f"{type(e).__name__} on receive")
+            self._connection_lost(reader, f"{describe_error(e)} on receive")
             return None
         except ValueError as e:
             # A line over the stream limit. The connection is still good.

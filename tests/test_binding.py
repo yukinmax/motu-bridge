@@ -405,17 +405,36 @@ async def test_motu_controller_feedback(
 @pytest.mark.parametrize(
     ("hwcid", "value", "warning"),
     [
-        pytest.param(FADER_HWC, "600", "Unable to set path", id="fader"),
-        pytest.param(MUTE_BUTTON_HWC, "Down", "Unable to toggle path", id="toggle"),
-        pytest.param(OVERRIDE_BUTTON_HWC, "Down", "Unable to set path", id="override"),
+        pytest.param(
+            FADER_HWC,
+            "600",
+            f"Unable to set path {SEND_PATH} to 600:"
+            f" MOTU did not accept the change to {SEND_PATH} (down)",
+            id="fader",
+        ),
+        pytest.param(
+            MUTE_BUTTON_HWC,
+            "Down",
+            f"Unable to toggle path {MUTE_PATH}:"
+            f" MOTU did not accept the change to {MUTE_PATH} (down)",
+            id="toggle",
+        ),
+        pytest.param(
+            OVERRIDE_BUTTON_HWC,
+            "Down",
+            f"Unable to set path {OVERRIDE_PATH} to -1.0:"
+            f" MOTU did not accept the change to {OVERRIDE_PATH} (down)",
+            id="override",
+        ),
     ],
 )
 async def test_motu_controller_logs_rejected_writes(
     controller, http, panel, store, caplog, hwcid, value, warning
 ):
-    """A write the MOTU rejects is logged; the store and panel are unchanged."""
+    """A write the MOTU rejects is logged with the reason; the store and panel
+    are unchanged."""
     before = dict(store.data)
-    http.responses = [None]
+    http.responses = [motu.MotuRequestError("down")]
     await controller.process_hwc(hwcid, value)
     assert warning in caplog.text
     assert store.data == before

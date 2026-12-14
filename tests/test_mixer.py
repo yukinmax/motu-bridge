@@ -675,7 +675,7 @@ async def test_service_not_loaded(store, service, operation, args):
 async def test_service_rejected(store, service, operation, args):
     store.reject = True
     with pytest.raises(
-        mixer.Rejected, match=f"did not accept the change to {MUTE_PATH}"
+        mixer.Rejected, match=f"did not accept the change to {MUTE_PATH} \\(down\\)"
     ):
         await _call(service, operation, *args)
     assert store.data[MUTE_PATH] == 0.0

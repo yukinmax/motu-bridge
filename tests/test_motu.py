@@ -3,12 +3,14 @@
 import asyncio
 import logging
 import time
+from types import NoneType
 
+import aiohttp
 import pytest
 
 import motu
 from fakes import RecordingHandler
-from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH, WAIT_TIMEOUT
+from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH, WAIT_TIMEOUT, wait_forever
 
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
 
@@ -97,7 +99,6 @@ def test_dict_diff(old, new, diff):
         pytest.param([200], 200, {"a": 1}, id="ok"),
         pytest.param([304], 304, None, id="304"),
         pytest.param([500, 200], 200, {"a": 1}, id="retry-drops-etag"),
-        pytest.param([500, 500], None, None, id="gives-up"),
     ],
 )
 async def test_http_client_request(
@@ -106,27 +107,65 @@ async def test_http_client_request(
     """The server answers with `statuses` in order and records the If-None-Match
     header of each attempt. The client sends ETag 5 and may retry once, and a
     retry drops the ETag. A success carries the stored data and the server's
-    ETag; giving up returns None."""
+    ETag."""
     motu_server.datastore = {"a": 1}
     motu_server.statuses = list(statuses)
     url = f"http://{motu_server.host}:{motu_server.port}/datastore"
     result = await motu_http.request(url, etag="5", retries=1)
-    expected = None
-    if expected_status is not None:
-        reason = "OK" if expected_status == 200 else "Not Modified"
-        expected = motu._HttpResult(
-            expected_status, reason, motu_server.etag, expected_body
-        )
-    assert result == expected
+    reason = "OK" if expected_status == 200 else "Not Modified"
+    assert result == motu._HttpResult(
+        expected_status, reason, motu_server.etag, expected_body
+    )
     etags_sent = ["5"] if len(statuses) == 1 else ["5", None]
     assert motu_server.etags_sent == etags_sent
 
 
-async def test_http_client_request_ends_when_closed_between_attempts(
-    motu_server, motu_http, caplog
+@pytest.mark.parametrize(
+    ("statuses", "hangs", "stopped", "reason", "cause_type"),
+    [
+        pytest.param(
+            [500],
+            False,
+            False,
+            "HTTP 500 Internal Server Error",
+            NoneType,
+            id="bad-status",
+        ),
+        pytest.param(
+            [], True, False, "TimeoutError", TimeoutError, id="attempt-timeout"
+        ),
+        pytest.param(
+            [],
+            False,
+            True,
+            "Connection refused",
+            aiohttp.ClientConnectorError,
+            id="connection-refused",
+        ),
+    ],
+)
+async def test_http_client_request_failure_has_a_reason_and_its_cause(
+    motu_server, motu_http, statuses, hangs, stopped, reason, cause_type
 ):
-    """A close() after a failed attempt ends the request with None instead of
-    retrying."""
+    """A failed request raises MotuRequestError with the reason of the last
+    attempt: the OS message of its OS error, the name of its exception class,
+    or the bad HTTP status. The exception is the cause, if there is one."""
+    motu_server.statuses = list(statuses)
+    if hangs:
+        motu_server.before_response = wait_forever
+    url = f"http://{motu_server.host}:{motu_server.port}/datastore"
+    if stopped:
+        await motu_server.stop()
+    with pytest.raises(motu.MotuRequestError) as failed:
+        await motu_http.request(url, retries=0, attempt_timeout=0.05)
+    assert failed.value.reason == reason
+    assert type(failed.value.__cause__) is cause_type
+
+
+async def test_http_client_request_ends_when_closed_between_attempts(
+    motu_server, motu_http
+):
+    """A close() after a failed attempt ends the request instead of retrying."""
 
     async def close_client() -> None:
         await motu_http.close()
@@ -134,33 +173,37 @@ async def test_http_client_request_ends_when_closed_between_attempts(
     motu_server.statuses = [500]
     motu_server.before_response = close_client
     url = f"http://{motu_server.host}:{motu_server.port}/datastore"
-    with caplog.at_level(logging.INFO, logger="motu"):
-        assert await motu_http.request(url) is None
+    with pytest.raises(motu.MotuRequestError) as failed:
+        await motu_http.request(url)
+    assert failed.value.reason == "session closed"
     assert motu_server.requests == [("GET", "/datastore")]
-    assert f"HTTP request to {url} ended; the session was closed" in caplog.messages
 
 
-@pytest.mark.parametrize(
-    ("retries", "gives_up_logged"),
-    [
-        pytest.param(0, False, id="no-retries"),
-        pytest.param(2, True, id="retries"),
-    ],
-)
-async def test_http_client_request_waits_between_retries_and_logs_giving_up(
-    motu_server, motu_http, caplog, retries, gives_up_logged
+async def test_http_client_request_before_the_session_start_fails():
+    """A request before start() raises MotuRequestError."""
+    with pytest.raises(motu.MotuRequestError) as failed:
+        await motu.HTTPClient(connector_limit=1).request("http://motu/datastore")
+    assert failed.value.reason == "session not started"
+
+
+@pytest.mark.parametrize("retries", [0, 2], ids=["no-retries", "retries"])
+async def test_http_client_request_waits_between_retries_and_logs_only_at_debug(
+    motu_server, motu_http, caplog, retries
 ):
     """Every attempt fails. The client waits retry_interval before each retry,
-    and logs an error for giving up only when it retried."""
+    and logs nothing above debug, so a caller that retries often does not fill
+    the log."""
     motu_server.statuses = [500] * (retries + 1)
     url = f"http://{motu_server.host}:{motu_server.port}/datastore"
     started = time.perf_counter()
-    with caplog.at_level(logging.WARNING, logger="motu"):
-        result = await motu_http.request(url, retries=retries, retry_interval=0.05)
-    assert result is None
+    with (
+        caplog.at_level(logging.INFO, logger="motu"),
+        pytest.raises(motu.MotuRequestError),
+    ):
+        await motu_http.request(url, retries=retries, retry_interval=0.05)
     assert len(motu_server.requests) == retries + 1
     assert time.perf_counter() - started >= 0.05 * retries * 0.9
-    assert (f"Maximum retries reached for {url}" in caplog.messages) is gives_up_logged
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(
@@ -240,7 +283,7 @@ async def test_fake_motu_server_write_is_stored(motu_server, motu_datastore):
     ("statuses", "cancel", "ending"),
     [
         pytest.param([], True, asyncio.CancelledError, id="canceled"),
-        pytest.param([500], False, motu.MotuRefreshError, id="request-failed"),
+        pytest.param([500], False, motu.MotuRequestError, id="request-failed"),
     ],
 )
 async def test_poll_ends_only_with_an_exception(
@@ -339,9 +382,11 @@ async def test_datastore_set_stores_the_device_value(datastore, http, recorder):
     assert recorder.changes == [({EQ_GAIN_PATH: 27.00016}, "datastore", "7")]
 
 
-async def test_datastore_set_rejected(datastore, http, recorder):
-    http.responses = [None]
-    assert await datastore.set(MUTE_PATH, 1.0) is None
+async def test_datastore_set_failure_raises(datastore, http, recorder):
+    """A failed write raises, for its caller to report, and changes nothing."""
+    http.responses = [motu.MotuRequestError("down")]
+    with pytest.raises(motu.MotuRequestError):
+        await datastore.set(MUTE_PATH, 1.0)
     assert datastore.data == {}
     assert recorder.changes == []
 
@@ -369,11 +414,11 @@ async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
     and only what differs from the local copy is passed on."""
     http.responses = [
         _ok({"a": 1, "b": 2}, "1"),
-        None,
+        motu.MotuRequestError("down"),
         _ok({"a": 1, "b": 3, "c": 4}, "5"),
     ]
     await datastore.refresh()
-    with pytest.raises(motu.MotuRefreshError):
+    with pytest.raises(motu.MotuRequestError):
         await datastore.refresh()
     assert await datastore.refresh() == {"b": 3, "c": 4}
     assert [r["etag"] for r in http.requests] == [None, "1", None]
@@ -382,9 +427,9 @@ async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
 
 
 async def test_datastore_refresh_failure_raises_and_drops_the_etag(datastore, http):
-    http.responses = [_ok({"a": 1}, "1"), None]
+    http.responses = [_ok({"a": 1}, "1"), motu.MotuRequestError("down")]
     await datastore.refresh()
-    with pytest.raises(motu.MotuRefreshError):
+    with pytest.raises(motu.MotuRequestError):
         await datastore.refresh()
     assert datastore.etag is None
     assert [r["retries"] for r in http.requests] == [0, 0]
