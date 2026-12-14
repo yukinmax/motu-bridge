@@ -22,7 +22,7 @@ OK_STATUSES = (200, 204, 304)
 class FakeStore:
     """An in-memory mixer.Store that records writes.
 
-    With reject set, writes fail like a MOTU that does not accept them.
+    With reject set, writes fail like a MOTU that does not answer them.
     """
 
     def __init__(self, data: dict) -> None:
@@ -38,7 +38,7 @@ class FakeStore:
         self.writes.append((path, value))
         self.origins.append(origin)
         if self.reject:
-            return None
+            raise motu.MotuRequestError("down")
         self.data[path] = value
         return value
 
@@ -46,16 +46,20 @@ class FakeStore:
 class FakeHTTP:
     """A motu.HTTPClient that records requests.
 
-    Returns the queued responses in order, then accepts every request.
+    Returns the queued responses in order, then accepts every request. A queued
+    MotuRequestError is raised instead, as a request that failed.
     """
 
     def __init__(self) -> None:
-        self.responses: list[motu._HttpResult | None] = []
+        self.responses: list[motu._HttpResult | motu.MotuRequestError] = []
         self.requests: list[dict] = []
 
-    async def request(self, url: str, **kwargs) -> motu._HttpResult | None:
+    async def request(self, url: str, **kwargs) -> motu._HttpResult:
         self.requests.append({"url": url, **kwargs})
-        return self.responses.pop(0) if self.responses else ACCEPTED
+        response = self.responses.pop(0) if self.responses else ACCEPTED
+        if isinstance(response, motu.MotuRequestError):
+            raise response
+        return response
 
 
 class RecordingHandler:
@@ -272,11 +276,9 @@ class FakeSupervisedPanel:
 
 @dataclass(frozen=True)
 class EndpointCall:
-    """What one refresh() or poll() of a FakeSupervisedEndpoint does: it makes
-    refreshes successful refreshes, then raises error, or returns when error is
-    None."""
+    """What one refresh() or poll() of a FakeSupervisedEndpoint does: it raises
+    error, or returns when error is None."""
 
-    refreshes: int = 0
     error: Exception | None = None
 
 
@@ -291,7 +293,6 @@ class FakeSupervisedEndpoint:
 
     def __init__(self, base_path: str, *script: EndpointCall) -> None:
         self.base_path = base_path
-        self.successful_refreshes = 0
         self.calls: list[str] = []
         self.canceled_calls: list[str] = []
         self._script = list(script)
@@ -314,7 +315,6 @@ class FakeSupervisedEndpoint:
                 self._script_used_up.set()
                 await wait_forever()
             call = self._script.pop(0)
-            self.successful_refreshes += call.refreshes
             if call.error is not None:
                 raise call.error
         except asyncio.CancelledError:

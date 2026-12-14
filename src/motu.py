@@ -12,6 +12,7 @@ from typing import Any, override
 
 import aiohttp
 
+from errors import describe_error
 from feeds import FEED_DATASTORE, FEED_METERS, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
@@ -69,8 +70,16 @@ class _HttpResult:
         return self._body
 
 
-class MotuRefreshError(Exception):
-    """A refresh request to the MOTU failed. The request logged the reason."""
+class MotuRequestError(Exception):
+    """A request to the MOTU failed, after its retries. reason says why, as the
+    OS message of the OS error that ended the last attempt, such as "Connection
+    refused", as the name of the exception class, such as TimeoutError, or as
+    an HTTP status, such as "HTTP 500 Internal Server Error". The exception is
+    the cause when there is one."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class HTTPClient:
@@ -121,17 +130,17 @@ class HTTPClient:
         retries: int | None = None,
         retry_interval: float = 0.0,
         attempt_timeout: float | None = None,
-    ) -> _HttpResult | None:
+    ) -> _HttpResult:
         """Send a request, retrying failed attempts.
 
         Returns the result for 200 and 204, and for 304 (not modified, with no
-        body). Returns None when the request failed: any other status or a
-        connection error or timeout counts as a failed attempt, which is retried
-        up to `retries` times (None retries forever) with `retry_interval`
-        seconds between attempts. Retries never send the ETag. Giving up after
-        retries logs an error, and with `retries` 0 only the failed attempt is
-        logged. Also returns None, without retrying, if the client is not
-        started or is closed while waiting to retry.
+        body). Any other status or a connection error or timeout counts as a
+        failed attempt, which is retried up to `retries` times (None retries
+        forever) with `retry_interval` seconds between attempts. Retries never
+        send the ETag. Raises MotuRequestError when the last attempt fails, and
+        without retrying when the client is not started or is closed while
+        waiting to retry. Failed attempts are logged at debug only; the caller
+        logs a failure that matters.
         """
         headers: dict[str, str] = {}
         if etag:
@@ -145,11 +154,9 @@ class HTTPClient:
         while True:
             session = self._session
             if session is None or session.closed:
-                if attempt == 0:
-                    logger.error("HTTP request attempted before session start: %s", url)
-                else:
-                    logger.info("HTTP request to %s ended; the session was closed", url)
-                return None
+                raise MotuRequestError(
+                    "session not started" if attempt == 0 else "session closed"
+                )
             attempt += 1
             try:
                 async with session.request(
@@ -161,27 +168,27 @@ class HTTPClient:
                     timeout=client_timeout,
                 ) as resp:
                     status = resp.status
-                    reason = resp.reason
+                    reason_phrase = resp.reason
                     resp_etag = resp.headers.get("ETag")  # case-insensitive
 
                     if status in (200, 204, 304):
                         body = None
                         if status == 200:
                             body = await resp.json(content_type=None)
-                        return _HttpResult(status, reason, resp_etag, body)
-                    failure = f"HTTP {status} {reason}"
+                        return _HttpResult(status, reason_phrase, resp_etag, body)
+                    reason = f"HTTP {status} {reason_phrase}"
+                    error = None
             except (aiohttp.ClientError, TimeoutError) as e:
-                failure = type(e).__name__
+                reason = describe_error(e)
+                error = e
                 logger.debug("%s", e)
 
-            logger.warning("Request to %s failed (%s)", url, failure)
+            logger.debug("Request to %s failed (%s)", url, reason)
             # The MOTU resets its ETag sequence on reboot, so a stale ETag can
             # keep failing. Retry without it to fetch the full state.
             headers.pop("If-None-Match", None)
             if retries is not None and attempt > retries:
-                if retries:
-                    logger.error("Maximum retries reached for %s", url)
-                return None
+                raise MotuRequestError(reason) from error
             await asyncio.sleep(retry_interval)
 
 
@@ -218,8 +225,6 @@ class _Endpoint:
         # Set by the first refresh that stores data, so that the local copy is
         # something to compare the next refresh with.
         self._has_baseline = False
-        # Refreshes that got an answer from the MOTU, 304 included.
-        self.successful_refreshes = 0
         self._change_handlers = ChangeHandlers()
 
     @property
@@ -232,7 +237,7 @@ class _Endpoint:
     async def refresh(self) -> dict | None:
         """Fetch the changes since the last refresh, in one attempt, and pass
         them to the change handlers. Returns them, or None when nothing
-        changed. Raises MotuRefreshError and drops the ETag when the request
+        changed. Raises MotuRequestError and drops the ETag when the request
         fails, so the next refresh fetches the full state: the MOTU resets its
         ETag sequence on reboot.
 
@@ -250,17 +255,17 @@ class _Endpoint:
         params["client"] = self.client_id
 
         sent_etag = self.etag
-        response = await self.http.request(
-            self._url(),
-            params=params,
-            etag=sent_etag,
-            retries=0,
-            attempt_timeout=self.refresh_timeout,
-        )
-        if response is None:
+        try:
+            response = await self.http.request(
+                self._url(),
+                params=params,
+                etag=sent_etag,
+                retries=0,
+                attempt_timeout=self.refresh_timeout,
+            )
+        except MotuRequestError:
             self.etag = None
-            raise MotuRefreshError(f"request to {self._url()} failed")
-        self.successful_refreshes += 1
+            raise
         if response.status_code == 304:
             logger.debug("Not modified: %s", self.base_path)
             return None
@@ -346,7 +351,10 @@ class DataStore(_Endpoint):
     async def set(
         self, path: str, value: Any, *, origin: str | None = None
     ) -> Any | None:
-        """Write value to path; the stored value, or None if not accepted.
+        """Write value to path; the stored value, or None if the MOTU answered
+        with a status other than 200 and 204, which a write does not expect.
+        Raises MotuRequestError, without changing the local copy, when the
+        request fails.
 
         value is first normalized to what the MOTU stores (device_value), and
         that is both sent and kept in the local copy. Our own writes are left
@@ -366,7 +374,7 @@ class DataStore(_Endpoint):
         )
         # 204 has no body, so the sent value is the result. 200 is accepted
         # the same way. request() also returns 304, which a write never expects.
-        if response is None or response.status_code not in (200, 204):
+        if response.status_code not in (200, 204):
             return None
         data_diff = {path: value}
         self.data.update(data_diff)

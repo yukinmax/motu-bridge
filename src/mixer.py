@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol, override
 
-from motu import DEVICE_DECIMALS
+from motu import DEVICE_DECIMALS, MotuRequestError
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +303,8 @@ class Store(Protocol):
     async def set(
         self, path: str, value: Any, *, origin: str | None = None
     ) -> Any | None:
-        """Write value; None when the MOTU does not accept it.
+        """Write value; None when the MOTU answers with a status that a write
+        does not expect. Raises motu.MotuRequestError when the request fails.
 
         origin optionally identifies what triggered the change, so receivers
         can skip echoing it back.
@@ -466,5 +467,11 @@ class MixerService:
         return self._reading(control, None)
 
     async def _set(self, path: str, value: float, origin: str | None) -> None:
-        if await self._store.set(path, value, origin=origin) is None:
+        try:
+            accepted = await self._store.set(path, value, origin=origin)
+        except MotuRequestError as e:
+            raise Rejected(
+                f"MOTU did not accept the change to {path} ({e.reason})"
+            ) from e
+        if accepted is None:
             raise Rejected(f"MOTU did not accept the change to {path}")

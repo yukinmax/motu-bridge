@@ -1,8 +1,10 @@
-"""PanelSupervisor: connecting the panel, backing off and reconnecting.
-MotuSupervisor: syncing and polling the MOTU, backing off and polling again."""
+"""OutageLog: logging an outage once.
+PanelSupervisor: connecting the panel, backing off and reconnecting.
+MotuSupervisor: syncing and polling the MOTU, retrying and polling again."""
 
 import asyncio
 import logging
+from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -27,43 +29,48 @@ from helpers import (
     raw_panel_sent_line,
     wait_forever,
 )
-from motu import MotuRefreshError
+from motu import MotuRequestError
+
+# The exceptions unexpected failures raise in these tests.
+UNEXPECTED_ERROR = RuntimeError("boom")
 
 REFUSED = PanelAttempt(connects=False, connect_error=ConnectionRefusedError("no"))
+NOT_CONNECTED = PanelAttempt(connects=False)
 LOST_BEFORE_READY = PanelAttempt(lost=True)
 LOST_WHEN_READY = PanelAttempt(ready=True, lost=True)
 STAYS_CONNECTED = PanelAttempt(ready=True)
-CONNECT_RAISES_UNEXPECTEDLY = PanelAttempt(connect_error=RuntimeError("boom"))
+CONNECT_RAISES_UNEXPECTEDLY = PanelAttempt(connect_error=UNEXPECTED_ERROR)
 REQUESTS_LOOP_RAISES = PanelAttempt(
     ending_loop="handle_requests",
-    loop_error=RuntimeError("boom"),
+    loop_error=UNEXPECTED_ERROR,
 )
 REQUESTS_LOOP_RAISES_WHEN_READY = replace(REQUESTS_LOOP_RAISES, ready=True)
 BUFFERS_LOOP_RETURNS = PanelAttempt(ending_loop="process_buffers")
-RETRY_MESSAGE = "Next connection attempt in %s s"
 LOST_MESSAGE = "Connection to %s:%s was lost (%s)"
-MOTU_SYNCS = EndpointCall(refreshes=1)
-MOTU_REQUEST_FAILS = EndpointCall(error=MotuRefreshError("down"))
-MOTU_REQUEST_FAILS_AFTER_REFRESHING = replace(MOTU_REQUEST_FAILS, refreshes=1)
-MOTU_RAISES_UNEXPECTEDLY = EndpointCall(error=RuntimeError("boom"))
-MOTU_RAISES_UNEXPECTEDLY_AFTER_REFRESHING = replace(
-    MOTU_RAISES_UNEXPECTEDLY, refreshes=1
-)
-MOTU_POLL_RETURNS = EndpointCall()
-MOTU_RETRY_MESSAGE = "Next MOTU %s poll in %s s (consecutive failures: %s)"
+MOTU_CALL_RETURNS = EndpointCall()
+MOTU_REQUEST_FAILS = EndpointCall(error=MotuRequestError("down"))
+MOTU_RAISES_UNEXPECTEDLY = EndpointCall(error=UNEXPECTED_ERROR)
 # MotuSupervisor's retry interval for these tests, in seconds.
 MOTU_POLL_TEST_RETRY_INTERVAL = 0.001
+# The subjects of the OutageLogs the supervisors create.
+PANEL_SUBJECT = "Panel connection to panel.invalid:9923"
+DATASTORE_SUBJECT = "MOTU datastore poll"
+# The calls an OutageLog gets, as the outage_calls fixture records them.
+OUTAGE_RECOVERED = ("recovered",)
+MOTU_REQUEST_FAILED = ("failed", "down", MOTU_POLL_TEST_RETRY_INTERVAL)
+MOTU_UNEXPECTED_FAILED = (
+    "failed",
+    "unexpected RuntimeError",
+    MOTU_POLL_TEST_RETRY_INTERVAL,
+    UNEXPECTED_ERROR,
+)
+MOTU_POLL_ENDED = ("failed", "poll ended unexpectedly", MOTU_POLL_TEST_RETRY_INTERVAL)
 # What supervise_motu yields: it starts a MotuSupervisor for a datastore and
 # meters, and returns it with the task that runs it.
 type StartMotuSupervisor = Callable[
     [supervisors.SupervisedEndpoint, supervisors.SupervisedEndpoint],
     tuple[supervisors.MotuSupervisor, asyncio.Task],
 ]
-
-
-def retry_delays(caplog) -> list[float]:
-    """The delays the supervisor logged before its connection attempts."""
-    return [r.args[0] for r in caplog.records if r.msg == RETRY_MESSAGE]
 
 
 def supervisor_failure_logs(
@@ -78,10 +85,25 @@ def supervisor_failure_logs(
     ]
 
 
-def motu_consecutive_failures(caplog) -> list[int]:
-    """The consecutive failure counts the MOTU supervisor logged before it
-    waited the retry interval."""
-    return [r.args[2] for r in caplog.records if r.msg == MOTU_RETRY_MESSAGE]
+@pytest.fixture
+def outage_calls(monkeypatch) -> defaultdict[str, list[tuple]]:
+    """Replace the logging of OutageLog with a record, per subject, of the
+    calls it gets, in order: ("failed", reason, retry_in), followed by the
+    error when one is given, and ("recovered",)."""
+    calls: defaultdict[str, list[tuple]] = defaultdict(list)
+
+    def failed(
+        self, reason: str, retry_in: float, error: BaseException | None = None
+    ) -> None:
+        call = ("failed", reason, retry_in)
+        calls[self.subject].append(call if error is None else (*call, error))
+
+    def recovered(self) -> None:
+        calls[self.subject].append(OUTAGE_RECOVERED)
+
+    monkeypatch.setattr(supervisors.OutageLog, "failed", failed)
+    monkeypatch.setattr(supervisors.OutageLog, "recovered", recovered)
+    return calls
 
 
 @pytest.fixture
@@ -109,68 +131,198 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
 
 
 # ---------------------------------------------------------------------------
+# OutageLog
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("calls", "logged", "tracebacks"),
+    [
+        pytest.param(
+            [("failed", "down", 5.0)],
+            [(logging.WARNING, "The service failed (down); retrying in 5.0 s")],
+            [],
+            id="first-failure-is-a-warning",
+        ),
+        pytest.param(
+            [
+                ("failed", "down", 5.0),
+                ("failed", "down", 10.0),
+                ("failed", "down", 10.0),
+            ],
+            [
+                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+                (
+                    logging.DEBUG,
+                    "The service failed again (down); retrying in 10.0 s"
+                    " (failed attempts: 2)",
+                ),
+                (
+                    logging.DEBUG,
+                    "The service failed again (down); retrying in 10.0 s"
+                    " (failed attempts: 3)",
+                ),
+            ],
+            [],
+            id="repeated-reason-is-debug-with-the-count",
+        ),
+        pytest.param(
+            [
+                ("failed", "TimeoutError", 5.0),
+                ("failed", "TimeoutError", 5.0),
+                ("failed", "ConnectionRefusedError", 5.0),
+                ("failed", "ConnectionRefusedError", 5.0),
+                OUTAGE_RECOVERED,
+            ],
+            [
+                (
+                    logging.WARNING,
+                    "The service failed (TimeoutError); retrying in 5.0 s",
+                ),
+                (
+                    logging.DEBUG,
+                    "The service failed again (TimeoutError); retrying in 5.0 s"
+                    " (failed attempts: 2)",
+                ),
+                (
+                    logging.WARNING,
+                    "The service failed (ConnectionRefusedError); retrying in 5.0 s",
+                ),
+                (
+                    logging.DEBUG,
+                    "The service failed again (ConnectionRefusedError);"
+                    " retrying in 5.0 s (failed attempts: 4)",
+                ),
+                (logging.INFO, "The service recovered (failed attempts: 4)"),
+            ],
+            [],
+            id="a-new-reason-is-a-warning-again",
+        ),
+        pytest.param(
+            [
+                ("failed", "unexpected RuntimeError", 5.0, UNEXPECTED_ERROR),
+                ("failed", "unexpected RuntimeError", 5.0, UNEXPECTED_ERROR),
+                ("failed", "unexpected ValueError", 5.0, ValueError("boom")),
+            ],
+            [
+                (
+                    logging.WARNING,
+                    "The service failed (unexpected RuntimeError); retrying in 5.0 s",
+                ),
+                (
+                    logging.DEBUG,
+                    "The service failed again (unexpected RuntimeError);"
+                    " retrying in 5.0 s (failed attempts: 2)",
+                ),
+                (
+                    logging.WARNING,
+                    "The service failed (unexpected ValueError); retrying in 5.0 s",
+                ),
+            ],
+            [RuntimeError, ValueError],
+            id="a-new-reason-carries-the-traceback-a-repeat-does-not",
+        ),
+        pytest.param([OUTAGE_RECOVERED], [], [], id="no-recovery-without-an-outage"),
+        pytest.param(
+            [("failed", "down", 5.0), OUTAGE_RECOVERED, ("failed", "down", 5.0)],
+            [
+                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+                (logging.INFO, "The service recovered (failed attempts: 1)"),
+                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+            ],
+            [],
+            id="a-new-outage-is-a-warning-again",
+        ),
+    ],
+)
+def test_an_outage_is_logged_by_reason_and_so_is_its_end(
+    caplog, calls, logged, tracebacks
+):
+    caplog.set_level(logging.DEBUG, logger="supervisors")
+    outage = supervisors.OutageLog("The service")
+    for name, *args in calls:
+        getattr(outage, name)(*args)
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == logged
+    assert [r.exc_info[0] for r in caplog.records if r.exc_info] == tracebacks
+
+
+# ---------------------------------------------------------------------------
 # A scripted FakeSupervisedPanel
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("script", "delays"),
+    ("script", "outage"),
     [
         pytest.param(
             [REFUSED] * 4,
             [
-                SUPERVISOR_MIN_RETRY_INTERVAL,
-                2 * SUPERVISOR_MIN_RETRY_INTERVAL,
-                SUPERVISOR_MAX_RETRY_INTERVAL,
-                SUPERVISOR_MAX_RETRY_INTERVAL,
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MIN_RETRY_INTERVAL),
+                ("failed", "ConnectionRefusedError", 2 * SUPERVISOR_MIN_RETRY_INTERVAL),
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MAX_RETRY_INTERVAL),
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MAX_RETRY_INTERVAL),
             ],
             id="refused-attempts-double-the-delay-up-to-the-max",
         ),
         pytest.param(
             [LOST_WHEN_READY, LOST_WHEN_READY],
-            [],
+            [OUTAGE_RECOVERED, OUTAGE_RECOVERED],
             id="connections-lost-when-ready-are-retried-at-once",
         ),
         pytest.param(
             [REFUSED, REFUSED, LOST_WHEN_READY, REFUSED],
             [
-                SUPERVISOR_MIN_RETRY_INTERVAL,
-                2 * SUPERVISOR_MIN_RETRY_INTERVAL,
-                SUPERVISOR_MIN_RETRY_INTERVAL,
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MIN_RETRY_INTERVAL),
+                ("failed", "ConnectionRefusedError", 2 * SUPERVISOR_MIN_RETRY_INTERVAL),
+                OUTAGE_RECOVERED,
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MIN_RETRY_INTERVAL),
             ],
             id="a-ready-connection-starts-the-delay-over",
         ),
         pytest.param(
             [REQUESTS_LOOP_RAISES_WHEN_READY] * 3,
             [
-                SUPERVISOR_MIN_RETRY_INTERVAL,
-                2 * SUPERVISOR_MIN_RETRY_INTERVAL,
-                SUPERVISOR_MAX_RETRY_INTERVAL,
+                OUTAGE_RECOVERED,
+                ("failed", "panel loop ended", SUPERVISOR_MIN_RETRY_INTERVAL),
+                OUTAGE_RECOVERED,
+                ("failed", "panel loop ended", 2 * SUPERVISOR_MIN_RETRY_INTERVAL),
+                OUTAGE_RECOVERED,
+                ("failed", "panel loop ended", SUPERVISOR_MAX_RETRY_INTERVAL),
             ],
             id="a-loop-ending-when-ready-keeps-backing-off",
         ),
         pytest.param(
             [REFUSED, LOST_BEFORE_READY, LOST_BEFORE_READY],
             [
-                SUPERVISOR_MIN_RETRY_INTERVAL,
-                2 * SUPERVISOR_MIN_RETRY_INTERVAL,
-                SUPERVISOR_MAX_RETRY_INTERVAL,
+                ("failed", "ConnectionRefusedError", SUPERVISOR_MIN_RETRY_INTERVAL),
+                ("failed", "lost before ready", 2 * SUPERVISOR_MIN_RETRY_INTERVAL),
+                ("failed", "lost before ready", SUPERVISOR_MAX_RETRY_INTERVAL),
             ],
             id="connections-lost-before-ready-keep-backing-off",
         ),
         pytest.param(
             [CONNECT_RAISES_UNEXPECTEDLY, REFUSED],
-            [SUPERVISOR_MIN_RETRY_INTERVAL, 2 * SUPERVISOR_MIN_RETRY_INTERVAL],
+            [
+                (
+                    "failed",
+                    "unexpected RuntimeError",
+                    SUPERVISOR_MIN_RETRY_INTERVAL,
+                    UNEXPECTED_ERROR,
+                ),
+                ("failed", "ConnectionRefusedError", 2 * SUPERVISOR_MIN_RETRY_INTERVAL),
+            ],
             id="an-unexpected-connect-error-backs-off",
         ),
     ],
 )
-async def test_retry_delays(supervise, caplog, script, delays):
-    caplog.set_level(logging.INFO, logger="supervisors")
+async def test_panel_supervisor_retries(supervise, outage_calls, script, outage):
+    """Failed attempts are reported to the outage log with their reason and
+    the delay before the retry, and a connection that becomes ready is
+    reported as recovered, which ends the outage."""
     panel = FakeSupervisedPanel(*script)
     supervise(panel)
     await panel.wait_until_script_used_up()
-    assert retry_delays(caplog) == delays
+    assert outage_calls[PANEL_SUBJECT] == outage
     # One connect() per scripted attempt, and one more that waits because the
     # script is used up. Each scripted attempt ends in one disconnect().
     assert panel.connect_calls == len(script) + 1
@@ -178,32 +330,35 @@ async def test_retry_delays(supervise, caplog, script, delays):
 
 
 @pytest.mark.parametrize(
-    ("attempt", "logged", "cancelled_loops"),
+    ("attempt", "logged", "cancelled_loops", "outage"),
     [
         pytest.param(
             REFUSED,
-            [
-                (
-                    logging.WARNING,
-                    "Connecting to panel.invalid:9923 failed (ConnectionRefusedError)",
-                    None,
-                ),
-                (logging.DEBUG, "ConnectionRefusedError('no')", None),
-            ],
+            [(logging.DEBUG, "ConnectionRefusedError('no')", None)],
             set(),
+            [("failed", "ConnectionRefusedError", SUPERVISOR_MIN_RETRY_INTERVAL)],
             id="connect-refused",
         ),
         pytest.param(
             CONNECT_RAISES_UNEXPECTEDLY,
+            [],
+            set(),
             [
                 (
-                    logging.ERROR,
-                    "Connecting to panel.invalid:9923 failed unexpectedly",
-                    RuntimeError,
-                ),
+                    "failed",
+                    "unexpected RuntimeError",
+                    SUPERVISOR_MIN_RETRY_INTERVAL,
+                    UNEXPECTED_ERROR,
+                )
             ],
-            set(),
             id="connect-raises-unexpectedly",
+        ),
+        pytest.param(
+            NOT_CONNECTED,
+            [],
+            set(),
+            [("failed", "not connected", SUPERVISOR_MIN_RETRY_INTERVAL)],
+            id="connect-returns-without-a-connection",
         ),
         pytest.param(
             REQUESTS_LOOP_RAISES,
@@ -215,6 +370,7 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"process_buffers"},
+            [("failed", "panel loop ended", SUPERVISOR_MIN_RETRY_INTERVAL)],
             id="requests-loop-raises",
         ),
         pytest.param(
@@ -227,27 +383,39 @@ async def test_retry_delays(supervise, caplog, script, delays):
                 )
             ],
             {"handle_requests"},
+            [("failed", "panel loop ended", SUPERVISOR_MIN_RETRY_INTERVAL)],
             id="buffers-loop-returns",
+        ),
+        pytest.param(
+            LOST_BEFORE_READY,
+            [],
+            {"handle_requests", "process_buffers"},
+            [("failed", "lost before ready", SUPERVISOR_MIN_RETRY_INTERVAL)],
+            id="connection-lost-before-ready",
         ),
         pytest.param(
             LOST_WHEN_READY,
             [],
             {"handle_requests", "process_buffers"},
-            id="connection-lost",
+            [OUTAGE_RECOVERED],
+            id="connection-lost-when-ready",
         ),
     ],
 )
 async def test_an_attempt_ends_in_a_disconnect_and_a_reconnect(
-    supervise, caplog, attempt, logged, cancelled_loops
+    supervise, caplog, outage_calls, attempt, logged, cancelled_loops, outage
 ):
     """A refused connection is expected, so it is logged without a traceback.
-    Any other failure is a bug, logged with its traceback. A lost connection is
-    logged by the panel that found it lost."""
+    A panel loop that ends is a bug, logged with its traceback if it raised. A
+    lost connection is logged by the panel that found it lost. A failed attempt
+    is reported to the outage log with its reason, and with its error if it
+    failed unexpectedly, and a connection that became ready ends the outage."""
     caplog.set_level(logging.DEBUG, logger="supervisors")
     panel = FakeSupervisedPanel(attempt)
     supervise(panel)
     await panel.wait_until_script_used_up()
     assert supervisor_failure_logs(caplog) == logged
+    assert outage_calls[PANEL_SUBJECT] == outage
     assert panel.cancelled_loops == cancelled_loops
     # The supervisor calls disconnect() after every attempt, which closes the
     # connection if one is open, also a lost one.
@@ -379,101 +547,115 @@ async def test_cancelling_the_supervisor_closes_the_connection(
 
 
 @pytest.mark.parametrize(
-    ("script", "failures"),
+    ("script", "outage"),
     [
-        pytest.param([MOTU_REQUEST_FAILS] * 3, [1, 2, 3], id="failed-syncs-back-off"),
         pytest.param(
-            [MOTU_SYNCS, MOTU_REQUEST_FAILS, MOTU_REQUEST_FAILS],
-            [1],
-            id="a-poll-failing-after-the-sync-starts-again-at-once",
+            [MOTU_REQUEST_FAILS] * 3,
+            [MOTU_REQUEST_FAILED] * 3,
+            id="every-failed-sync-is-retried-after-the-interval",
+        ),
+        pytest.param(
+            [MOTU_CALL_RETURNS, MOTU_REQUEST_FAILS, MOTU_REQUEST_FAILS],
+            [OUTAGE_RECOVERED, MOTU_REQUEST_FAILED, MOTU_REQUEST_FAILED],
+            id="a-failed-poll-is-retried-after-the-interval",
         ),
         pytest.param(
             [
-                MOTU_SYNCS,
-                *[MOTU_REQUEST_FAILS] * 3,
-                MOTU_REQUEST_FAILS_AFTER_REFRESHING,
                 MOTU_REQUEST_FAILS,
+                MOTU_REQUEST_FAILS,
+                MOTU_CALL_RETURNS,
+                MOTU_REQUEST_FAILS,
+                MOTU_CALL_RETURNS,
             ],
-            [1, 2, 1],
-            id="a-poll-that-refreshed-starts-the-count-over",
-        ),
-        pytest.param(
             [
-                MOTU_SYNCS,
-                MOTU_RAISES_UNEXPECTEDLY_AFTER_REFRESHING,
-                MOTU_RAISES_UNEXPECTEDLY,
+                MOTU_REQUEST_FAILED,
+                MOTU_REQUEST_FAILED,
+                OUTAGE_RECOVERED,
+                MOTU_REQUEST_FAILED,
+                OUTAGE_RECOVERED,
             ],
-            [1, 2],
-            id="unexpected-errors-keep-backing-off",
+            id="a-successful-refresh-ends-the-outage",
         ),
         pytest.param(
-            [MOTU_SYNCS, MOTU_POLL_RETURNS],
-            [1],
-            id="a-poll-that-returns-backs-off",
+            [MOTU_CALL_RETURNS, MOTU_RAISES_UNEXPECTEDLY, MOTU_RAISES_UNEXPECTEDLY],
+            [OUTAGE_RECOVERED, MOTU_UNEXPECTED_FAILED, MOTU_UNEXPECTED_FAILED],
+            id="unexpected-errors-are-retried-after-the-interval",
+        ),
+        pytest.param(
+            [MOTU_CALL_RETURNS, MOTU_CALL_RETURNS],
+            [OUTAGE_RECOVERED, MOTU_POLL_ENDED],
+            id="a-poll-that-returns-is-retried-after-the-interval",
         ),
     ],
 )
-async def test_motu_poll_retries(supervise_motu, caplog, script, failures):
-    caplog.set_level(logging.INFO, logger="supervisors")
+async def test_motu_poll_retries(supervise_motu, outage_calls, script, outage):
     datastore = FakeSupervisedEndpoint("datastore", *script)
-    meters = FakeSupervisedEndpoint("meters", MOTU_SYNCS)
+    meters = FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS)
     supervise_motu(datastore, meters)
     await datastore.wait_until_script_used_up()
-    assert motu_consecutive_failures(caplog) == failures
+    assert outage_calls[DATASTORE_SUBJECT] == outage
 
 
-async def test_motu_sync_is_retried_until_it_succeeds(supervise_motu):
-    """The sync refresh is repeated after it fails, and polling starts after it
-    succeeds."""
+async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
+    """A failed refresh is not followed by a poll."""
     datastore = FakeSupervisedEndpoint(
-        "datastore", MOTU_REQUEST_FAILS, MOTU_SYNCS, MOTU_REQUEST_FAILS
+        "datastore", MOTU_REQUEST_FAILS, MOTU_CALL_RETURNS, MOTU_REQUEST_FAILS
     )
-    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_SYNCS))
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
     await datastore.wait_until_script_used_up()
-    assert datastore.calls == ["refresh", "refresh", "poll", "poll"]
+    assert datastore.calls == ["refresh", "refresh", "poll", "refresh"]
 
 
 @pytest.mark.parametrize(
     ("call", "logged"),
     [
         pytest.param(
-            MOTU_REQUEST_FAILS,
-            [(logging.WARNING, "Polling MOTU datastore failed (down)", None)],
-            id="request-fails",
-        ),
-        pytest.param(
             MOTU_RAISES_UNEXPECTEDLY,
             [
                 (
-                    logging.ERROR,
-                    "Polling MOTU datastore failed unexpectedly",
+                    logging.WARNING,
+                    "MOTU datastore poll failed (unexpected RuntimeError);"
+                    f" retrying in {MOTU_POLL_TEST_RETRY_INTERVAL} s",
                     RuntimeError,
                 )
             ],
             id="raises-unexpectedly",
         ),
         pytest.param(
-            MOTU_POLL_RETURNS,
-            [(logging.ERROR, "Polling MOTU datastore ended unexpectedly", None)],
+            MOTU_CALL_RETURNS,
+            [
+                (logging.ERROR, "Polling MOTU datastore ended unexpectedly", None),
+                (
+                    logging.WARNING,
+                    "MOTU datastore poll failed (poll ended unexpectedly);"
+                    f" retrying in {MOTU_POLL_TEST_RETRY_INTERVAL} s",
+                    None,
+                ),
+            ],
             id="poll-returns",
         ),
     ],
 )
-async def test_an_ended_motu_poll_is_logged(supervise_motu, caplog, call, logged):
-    """A failed request is expected, so it is logged without a traceback. Any
-    other ending is a bug, logged with its traceback if it raised."""
+async def test_an_unexpectedly_ended_motu_poll_is_logged(
+    supervise_motu, caplog, call, logged
+):
+    """A poll that returns is a bug, logged as an error. An unexpected error is
+    a bug too, reported by the outage log as a warning with its traceback."""
     caplog.set_level(logging.DEBUG, logger="supervisors")
-    datastore = FakeSupervisedEndpoint("datastore", MOTU_SYNCS, call)
-    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_SYNCS))
+    datastore = FakeSupervisedEndpoint("datastore", MOTU_CALL_RETURNS, call)
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
     await datastore.wait_until_script_used_up()
     assert supervisor_failure_logs(caplog) == logged
 
 
 async def test_a_failing_motu_endpoint_does_not_stop_the_other(supervise_motu):
     datastore = FakeSupervisedEndpoint(
-        "datastore", MOTU_SYNCS, MOTU_RAISES_UNEXPECTEDLY, MOTU_RAISES_UNEXPECTEDLY
+        "datastore",
+        MOTU_CALL_RETURNS,
+        MOTU_RAISES_UNEXPECTEDLY,
+        MOTU_RAISES_UNEXPECTEDLY,
     )
-    meters = FakeSupervisedEndpoint("meters", MOTU_SYNCS)
+    meters = FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS)
     supervise_motu(datastore, meters)
     await datastore.wait_until_script_used_up()
     await meters.wait_until_script_used_up()
@@ -483,9 +665,9 @@ async def test_a_failing_motu_endpoint_does_not_stop_the_other(supervise_motu):
 @pytest.mark.parametrize(
     ("datastore_script", "meters_script", "synced"),
     [
-        pytest.param([MOTU_SYNCS], [], False, id="datastore-synced"),
-        pytest.param([], [MOTU_SYNCS], False, id="meters-synced"),
-        pytest.param([MOTU_SYNCS], [MOTU_SYNCS], True, id="both-synced"),
+        pytest.param([MOTU_CALL_RETURNS], [], False, id="datastore-synced"),
+        pytest.param([], [MOTU_CALL_RETURNS], False, id="meters-synced"),
+        pytest.param([MOTU_CALL_RETURNS], [MOTU_CALL_RETURNS], True, id="both-synced"),
     ],
 )
 async def test_wait_synced_waits_for_both_motu_endpoints(
@@ -507,7 +689,7 @@ async def test_wait_synced_waits_for_both_motu_endpoints(
     ("script", "canceled_call"),
     [
         pytest.param([], "refresh", id="canceled-while-syncing"),
-        pytest.param([MOTU_SYNCS], "poll", id="canceled-while-polling"),
+        pytest.param([MOTU_CALL_RETURNS], "poll", id="canceled-while-polling"),
     ],
 )
 async def test_canceling_the_motu_supervisor_ends_both_loops(
@@ -532,7 +714,8 @@ async def test_a_motu_sync_recovers_after_a_failed_request(
     motu_server, motu_datastore, motu_meters, supervise_motu, caplog
 ):
     """The failed sync is retried after the retry interval and loads the
-    MOTU state. A short long poll frees the one HTTP connection for it."""
+    MOTU state. The outage is logged once, and so is its end. A short long poll
+    frees the one HTTP connection for it."""
     caplog.set_level(logging.INFO, logger="supervisors")
     motu_server.long_poll_timeout = 0.01
     motu_server.datastore = {MUTE_PATH: 1.0}
@@ -546,7 +729,7 @@ async def test_a_motu_sync_recovers_after_a_failed_request(
         f"{METER_PATH}/0": [1, 2],
         f"{METER_PATH}/peaks": [1, 2],
     }
-    assert [level for level, _, _ in supervisor_failure_logs(caplog)] == [
-        logging.WARNING
+    assert [r.levelno for r in caplog.records if r.name == "supervisors"] == [
+        logging.WARNING,
+        logging.INFO,
     ]
-    assert motu_consecutive_failures(caplog) == [1]
