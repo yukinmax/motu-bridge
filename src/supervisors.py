@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Protocol
 
 from errors import describe_error
@@ -36,10 +37,9 @@ class OutageLog:
         self._failed_attempts += 1
         if reason != self._last_reason:
             logger.warning(
-                "%s failed (%s); retrying in %s s",
+                "%s failed (%s); retrying...",
                 self.subject,
                 reason,
-                retry_in,
                 exc_info=error,
             )
         else:
@@ -76,15 +76,13 @@ class _AttemptFailed(Exception):
 class SupervisedPanel(Protocol):
     """The panel that a PanelSupervisor keeps connected (raw_panel.RawPanel)."""
 
-    host: str
-    port: int
     connected: bool
 
     async def connect(self) -> None: ...
 
     async def disconnect(self) -> None: ...
 
-    async def wait_ready(self) -> None: ...
+    def set_ready_callback(self, callback: Callable[[], None]) -> None: ...
 
     async def wait_lost(self) -> None: ...
 
@@ -121,8 +119,10 @@ class PanelSupervisor:
         self._panel = panel
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
-        self._subject = f"Panel connection to {panel.host}:{panel.port}"
-        self._outage = OutageLog(self._subject)
+        self._outage = OutageLog("Panel session")
+        # Whether the panel became ready on the connection _serve() runs.
+        self._became_ready = False
+        panel.set_ready_callback(self._on_panel_ready)
 
     async def run(self) -> None:
         """Keep the panel connected until canceled."""
@@ -162,18 +162,16 @@ class PanelSupervisor:
         """Run the panel loops until the connection is lost or a loop ends.
         Returns when the panel became ready on this connection and the
         connection was then lost, and raises _AttemptFailed otherwise."""
-        # The watchers start first, so they see the panel become ready even if
-        # the connection is lost in the same turn of the event loop.
-        ready = asyncio.create_task(self._end_outage_when_ready())
+        self._became_ready = False
         lost = asyncio.create_task(self._panel.wait_lost())
         loops = [
             asyncio.create_task(self._panel.handle_requests(), name="panel requests"),
             asyncio.create_task(self._panel.process_buffers(), name="panel buffers"),
         ]
-        tasks = [ready, lost, *loops]
+        tasks = [lost, *loops]
         try:
             await asyncio.wait([lost, *loops], return_when=asyncio.FIRST_COMPLETED)
-            lost_when_ready = ready.done() and lost.done()
+            lost_when_ready = self._became_ready and lost.done()
         finally:
             for task in tasks:
                 task.cancel()
@@ -190,9 +188,9 @@ class PanelSupervisor:
                 "panel loop ended" if ended_loops else "lost before ready"
             )
 
-    async def _end_outage_when_ready(self) -> None:
-        """Wait until the panel is ready, which ends the outage."""
-        await self._panel.wait_ready()
+    def _on_panel_ready(self) -> None:
+        """End the outage when the panel becomes ready."""
+        self._became_ready = True
         self._outage.recovered()
 
 
