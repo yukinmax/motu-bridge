@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/yukinmax/motu-bridge/compare/v0.11.0...v0.11.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* Poll MOTU meters only after the datastore syncs ([#94](https://github.com/yukinmax/motu-bridge/issues/94)) ([29c3709](https://github.com/yukinmax/motu-bridge/commit/29c370972cc4808eb5cd02dd2973486059d2d18b))
+
 ## [0.11.0](https://github.com/yukinmax/motu-bridge/compare/v0.10.2...v0.11.0) (2026-12-14)
 
 
