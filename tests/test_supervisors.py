@@ -666,7 +666,6 @@ async def test_a_failing_motu_endpoint_does_not_stop_the_other(supervise_motu):
     ("datastore_script", "meters_script", "synced"),
     [
         pytest.param([MOTU_CALL_RETURNS], [], False, id="datastore-synced"),
-        pytest.param([], [MOTU_CALL_RETURNS], False, id="meters-synced"),
         pytest.param([MOTU_CALL_RETURNS], [MOTU_CALL_RETURNS], True, id="both-synced"),
     ],
 )
@@ -685,24 +684,58 @@ async def test_wait_synced_waits_for_both_motu_endpoints(
     await asyncio.gather(waiting, return_exceptions=True)
 
 
+async def test_the_meters_start_only_after_the_datastore_syncs(supervise_motu):
+    """The meters poller waits for the datastore poller's first successful
+    refresh, and starts once it has synced."""
+    datastore_refresh_released = asyncio.Event()
+    datastore = FakeSupervisedEndpoint("datastore", MOTU_CALL_RETURNS)
+    refresh = datastore.refresh
+
+    async def held_refresh() -> dict | None:
+        await datastore_refresh_released.wait()
+        return await refresh()
+
+    datastore.refresh = held_refresh
+    meters = FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS)
+    supervise_motu(datastore, meters)
+    # Give the meters poller every chance to start while the datastore
+    # refresh is held.
+    await asyncio.sleep(0.01)
+    assert meters.calls == []
+    datastore_refresh_released.set()
+    await meters.wait_until_script_used_up()
+    assert (datastore.calls, meters.calls) == (
+        ["refresh", "poll"],
+        ["refresh", "poll"],
+    )
+
+
 @pytest.mark.parametrize(
-    ("script", "canceled_call"),
+    ("script", "canceled_calls"),
     [
-        pytest.param([], "refresh", id="canceled-while-syncing"),
-        pytest.param([MOTU_CALL_RETURNS], "poll", id="canceled-while-polling"),
+        # The meters poller still waits for the datastore to sync.
+        pytest.param([], [["refresh"], []], id="canceled-while-syncing"),
+        pytest.param(
+            [MOTU_CALL_RETURNS], [["poll"], ["poll"]], id="canceled-while-polling"
+        ),
     ],
 )
 async def test_canceling_the_motu_supervisor_ends_both_loops(
-    supervise_motu, script, canceled_call
+    supervise_motu, script, canceled_calls
 ):
-    endpoints = [FakeSupervisedEndpoint(name, *script) for name in ("a", "b")]
-    _, task = supervise_motu(*endpoints)
-    for endpoint in endpoints:
-        await endpoint.wait_until_script_used_up()
+    datastore = FakeSupervisedEndpoint("datastore", *script)
+    meters = FakeSupervisedEndpoint("meters", *script)
+    _, task = supervise_motu(datastore, meters)
+    await datastore.wait_until_script_used_up()
+    if script:
+        # The meters poller starts once the datastore has synced.
+        await meters.wait_until_script_used_up()
+    else:
+        await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert [e.canceled_calls for e in endpoints] == [[canceled_call]] * 2
+    assert [datastore.canceled_calls, meters.canceled_calls] == canceled_calls
 
 
 # ---------------------------------------------------------------------------
