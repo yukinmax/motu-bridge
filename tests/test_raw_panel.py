@@ -13,6 +13,7 @@ import raw_panel
 from fakes import FailingDrain, RecordingHandler, RecordingPanel
 from feeds import FEED_PANEL_MAP
 from helpers import (
+    INIT_COMMANDS,
     RAW_PANEL_EMPTY_TOPOLOGY_LINE,
     RAW_PANEL_MAP_LINES,
     RAW_PANEL_MODEL_LINE,
@@ -27,7 +28,6 @@ from helpers import (
     wait_until_panel_hwcids_availability_reported,
 )
 
-INIT_COMMANDS = 8  # what RawPanel.initialize() sends on connect
 # Panel settings that RawPanel.initialize() sends, in order. The sleep timeout
 # is not among them: the panel's reply to GetSleepTimeout decides it.
 INIT_PANEL_SETTINGS_COMMANDS = (

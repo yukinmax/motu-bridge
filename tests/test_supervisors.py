@@ -20,6 +20,7 @@ from fakes import (
     PanelAttempt,
 )
 from helpers import (
+    INIT_COMMANDS,
     METER_PATH,
     MUTE_PATH,
     RAW_PANEL_SESSION_START_LINES,
@@ -566,12 +567,7 @@ async def test_a_panel_recovery_is_logged_as_soon_as_the_panel_is_ready(
 
     monkeypatch.setattr(panel_client, "connect", connect_after_a_failed_attempt)
     supervise(panel_client)
-    async with asyncio.timeout(WAIT_TIMEOUT):
-        await panel_client.wait_ready()
-        while not any(
-            r.getMessage().startswith("Panel sleep timeout") for r in caplog.records
-        ):
-            await asyncio.sleep(0)
+    await panel_server.wait_for_lines(INIT_COMMANDS + 1)  # + SetSleepTimeout
     messages = [r.getMessage() for r in caplog.records]
     ready = messages.index(f"Raw Panel {panel_client.host} is ready")
     assert messages[ready + 1 : ready + 3] == [
@@ -653,8 +649,7 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
             [
                 (
                     logging.WARNING,
-                    "MOTU datastore poll failed (unexpected RuntimeError);"
-                    " retrying...",
+                    "MOTU datastore poll failed (unexpected RuntimeError); retrying...",
                     RuntimeError,
                 )
             ],
@@ -666,8 +661,7 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
                 (logging.ERROR, "Polling MOTU datastore ended unexpectedly", None),
                 (
                     logging.WARNING,
-                    "MOTU datastore poll failed (poll ended unexpectedly);"
-                    " retrying...",
+                    "MOTU datastore poll failed (poll ended unexpectedly); retrying...",
                     None,
                 ),
             ],
