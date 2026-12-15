@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.2](https://github.com/yukinmax/motu-bridge/compare/v0.11.1...v0.11.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* Drop the retry delay from outage warnings ([#96](https://github.com/yukinmax/motu-bridge/issues/96)) ([6fa7122](https://github.com/yukinmax/motu-bridge/commit/6fa71221fd346473dfe351b37bf5137e8f8de38c))
+* Log a panel recovery as soon as it is ready ([#96](https://github.com/yukinmax/motu-bridge/issues/96)) ([6fa7122](https://github.com/yukinmax/motu-bridge/commit/6fa71221fd346473dfe351b37bf5137e8f8de38c))
+
 ## [0.11.1](https://github.com/yukinmax/motu-bridge/compare/v0.11.0...v0.11.1) (2026-12-15)
 
 
