@@ -6,7 +6,7 @@ import json
 import logging
 import socket
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from errors import describe_error
 from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandlers
@@ -105,6 +105,7 @@ class RawPanel:
         self._panel_map = {}
         self._panel_topology = {"svgbase": None, "HWC": None}
         self._ready_event = asyncio.Event()
+        self._ready_callback: Callable[[], None] | None = None
         # Set once send() or receive() finds the connection lost, until the
         # next connection is made.
         self._lost_event = asyncio.Event()
@@ -161,6 +162,10 @@ class RawPanel:
         FEED_PANEL_MAP. Ids still waiting for that report are left out."""
         return self.available_hwcids - self._availability_report_hwcids
 
+    def set_ready_callback(self, callback: Callable[[], None]) -> None:
+        """Call callback each time the panel becomes ready."""
+        self._ready_callback = callback
+
     async def wait_ready(self) -> None:
         """Wait until the panel is ready."""
         await self._ready_event.wait()
@@ -189,6 +194,8 @@ class RawPanel:
         if ready:
             self._ready_event.set()
             logger.info("Raw Panel %s is ready", self.host)
+            if self._ready_callback is not None:
+                self._ready_callback()
         else:
             self._ready_event.clear()
             logger.info("Raw Panel %s is not ready", self.host)

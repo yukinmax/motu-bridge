@@ -201,8 +201,6 @@ class FakeSupervisedPanel:
     """
 
     def __init__(self, *script: PanelAttempt) -> None:
-        self.host = "panel.invalid"
-        self.port = 9923
         self.connected = False
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -210,6 +208,7 @@ class FakeSupervisedPanel:
         self._script = list(script)
         self._attempt: PanelAttempt | None = None
         self._ready = asyncio.Event()
+        self._ready_callback: Callable[[], None] | None = None
         self._lost = asyncio.Event()
         self._script_used_up = asyncio.Event()
 
@@ -233,6 +232,9 @@ class FakeSupervisedPanel:
         self.connected = False
         self._ready.clear()
 
+    def set_ready_callback(self, callback: Callable[[], None]) -> None:
+        self._ready_callback = callback
+
     async def wait_ready(self) -> None:
         await self._ready.wait()
 
@@ -255,6 +257,8 @@ class FakeSupervisedPanel:
                 await asyncio.sleep(0)
                 if attempt.ready:
                     self._ready.set()
+                    if self._ready_callback is not None:
+                        self._ready_callback()
                 await asyncio.sleep(0)
                 if attempt.lost:
                     self._mark_not_connected()

@@ -53,7 +53,7 @@ MOTU_RAISES_UNEXPECTEDLY = EndpointCall(error=UNEXPECTED_ERROR)
 # MotuSupervisor's retry interval for these tests, in seconds.
 MOTU_POLL_TEST_RETRY_INTERVAL = 0.001
 # The subjects of the OutageLogs the supervisors create.
-PANEL_SUBJECT = "Panel connection to panel.invalid:9923"
+PANEL_SUBJECT = "Panel session"
 DATASTORE_SUBJECT = "MOTU datastore poll"
 # The calls an OutageLog gets, as the outage_calls fixture records them.
 OUTAGE_RECOVERED = ("recovered",)
@@ -140,7 +140,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
     [
         pytest.param(
             [("failed", "down", 5.0)],
-            [(logging.WARNING, "The service failed (down); retrying in 5.0 s")],
+            [(logging.WARNING, "The service failed (down); retrying...")],
             [],
             id="first-failure-is-a-warning",
         ),
@@ -151,7 +151,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
                 ("failed", "down", 10.0),
             ],
             [
-                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+                (logging.WARNING, "The service failed (down); retrying..."),
                 (
                     logging.DEBUG,
                     "The service failed again (down); retrying in 10.0 s"
@@ -177,7 +177,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
             [
                 (
                     logging.WARNING,
-                    "The service failed (TimeoutError); retrying in 5.0 s",
+                    "The service failed (TimeoutError); retrying...",
                 ),
                 (
                     logging.DEBUG,
@@ -186,7 +186,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
                 ),
                 (
                     logging.WARNING,
-                    "The service failed (ConnectionRefusedError); retrying in 5.0 s",
+                    "The service failed (ConnectionRefusedError); retrying...",
                 ),
                 (
                     logging.DEBUG,
@@ -207,7 +207,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
             [
                 (
                     logging.WARNING,
-                    "The service failed (unexpected RuntimeError); retrying in 5.0 s",
+                    "The service failed (unexpected RuntimeError); retrying...",
                 ),
                 (
                     logging.DEBUG,
@@ -216,7 +216,7 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
                 ),
                 (
                     logging.WARNING,
-                    "The service failed (unexpected ValueError); retrying in 5.0 s",
+                    "The service failed (unexpected ValueError); retrying...",
                 ),
             ],
             [RuntimeError, ValueError],
@@ -226,9 +226,9 @@ async def supervise_motu(monkeypatch) -> AsyncIterator[StartMotuSupervisor]:
         pytest.param(
             [("failed", "down", 5.0), OUTAGE_RECOVERED, ("failed", "down", 5.0)],
             [
-                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+                (logging.WARNING, "The service failed (down); retrying..."),
                 (logging.INFO, "The service recovered (failed attempts: 1)"),
-                (logging.WARNING, "The service failed (down); retrying in 5.0 s"),
+                (logging.WARNING, "The service failed (down); retrying..."),
             ],
             [],
             id="a-new-outage-is-a-warning-again",
@@ -461,11 +461,15 @@ async def test_cancelling_the_supervisor_ends_it_with_a_disconnect(
 # ---------------------------------------------------------------------------
 
 
-def reply_with_the_session_start(panel_server, panel) -> None:
+def reply_with_the_session_start(panel_server, panel, *more_lines: str) -> None:
     """Script panel_server to start the session when the panel asks for its
-    info, so the panel becomes ready on every connection."""
+    info, so the panel becomes ready on every connection, and to send
+    more_lines right after it."""
     panel_info_line = raw_panel_sent_line(panel.cmd_get_panel_info())
-    panel_server.script[panel_info_line] = RAW_PANEL_SESSION_START_LINES
+    panel_server.script[panel_info_line] = [
+        *RAW_PANEL_SESSION_START_LINES,
+        *more_lines,
+    ]
 
 
 async def wait_until_ready(panel, _monkeypatch) -> None:
@@ -539,6 +543,41 @@ async def test_cancelling_the_supervisor_closes_the_connection(
         await supervisor
     assert (panel_client.connected, panel_client._writer) == (False, None)
     assert panel_client.info["model"] is None
+
+
+async def test_a_panel_recovery_is_logged_as_soon_as_the_panel_is_ready(
+    panel_server, panel_client, supervise, monkeypatch, caplog
+):
+    """The recovery is logged right after the panel becomes ready, before the
+    panel messages that follow in the same batch are handled. The first
+    connect() fails, so there is an outage to recover from. The panel answers
+    with its session start and then its sleep timeout."""
+    caplog.set_level(logging.INFO)
+    reply_with_the_session_start(panel_server, panel_client, "_sleepTimer=600000")
+    connect = panel_client.connect
+    connect_calls = 0
+
+    async def connect_after_a_failed_attempt() -> None:
+        nonlocal connect_calls
+        connect_calls += 1
+        if connect_calls == 1:
+            raise ConnectionRefusedError("no")
+        await connect()
+
+    monkeypatch.setattr(panel_client, "connect", connect_after_a_failed_attempt)
+    supervise(panel_client)
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        await panel_client.wait_ready()
+        while not any(
+            r.getMessage().startswith("Panel sleep timeout") for r in caplog.records
+        ):
+            await asyncio.sleep(0)
+    messages = [r.getMessage() for r in caplog.records]
+    ready = messages.index(f"Raw Panel {panel_client.host} is ready")
+    assert messages[ready + 1 : ready + 3] == [
+        "Panel session recovered (failed attempts: 1)",
+        "Panel sleep timeout is 600000 ms, setting it to 0 ms",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -615,7 +654,7 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
                 (
                     logging.WARNING,
                     "MOTU datastore poll failed (unexpected RuntimeError);"
-                    f" retrying in {MOTU_POLL_TEST_RETRY_INTERVAL} s",
+                    " retrying...",
                     RuntimeError,
                 )
             ],
@@ -628,7 +667,7 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
                 (
                     logging.WARNING,
                     "MOTU datastore poll failed (poll ended unexpectedly);"
-                    f" retrying in {MOTU_POLL_TEST_RETRY_INTERVAL} s",
+                    " retrying...",
                     None,
                 ),
             ],
