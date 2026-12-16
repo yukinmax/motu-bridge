@@ -44,6 +44,8 @@ Dependabot version-update pull requests use a `chore(deps):` title, or `ci(deps)
 
 Trivy scans the published image every week and after each release, and lists the fixable high and critical findings in code scanning. A fixable critical finding fails the run. For a finding in the base image, merge the Dependabot Docker pull request with a `fix(deps):` title, so the next release rebuilds the image.
 
+OSV-Scanner checks `uv.lock` against the OSV database every week and when it changes, and lists each finding from master in code scanning with the package, its version and the fixed version when there is one. A pull request fails only on findings it adds. Fix a finding by updating the dependency, either by merging the Dependabot security pull request retitled to `fix(deps):` or by upgrading it by hand.
+
 ## Security issues
 
 Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md), not in public issues or pull requests.

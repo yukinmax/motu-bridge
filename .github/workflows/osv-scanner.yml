@@ -1,0 +1,52 @@
+name: OSV-Scanner
+
+on:
+  # New vulnerabilities are published between dependency changes
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+  # After uv.lock or this workflow changes on master
+  push:
+    branches: [master]
+    paths:
+      - uv.lock
+      - .github/workflows/osv-scanner.yml
+  pull_request:
+    paths:
+      - uv.lock
+      - .github/workflows/osv-scanner.yml
+
+permissions: {}
+
+# OSV-Scanner does not use the cache, so it gets no cache access
+cache-mode: none
+
+jobs:
+  scan:
+    if: github.event_name != 'pull_request'
+    permissions:
+      # Required by the reusable workflow
+      actions: read
+      contents: read
+      # Upload the results to code scanning
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      scan-args: --lockfile=uv.lock
+      # Findings already on master show in code scanning without failing the run
+      fail-on-vuln: false
+
+  # Fails only on findings the pull request adds
+  scan-pr:
+    if: github.event_name == 'pull_request'
+    permissions:
+      # Required by the reusable workflow
+      actions: read
+      contents: read
+      # The reusable workflow requests it even without the upload
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      scan-args: --lockfile=uv.lock
+      # List the findings in the job log instead of code scanning
+      upload-sarif: false
