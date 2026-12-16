@@ -604,7 +604,12 @@ class PanelController(ChangeHandler):
         fader = self._ds.get(target.fader_path)
         muted = self._ds.get(target.mute_path)
         if fader is None or muted is None:
-            logger.warning("fader_path and mute_path required when pre_fader is False")
+            logger.warning(
+                "Meter %d shows pre-fader levels: %s or %s has no value",
+                target.hwcid,
+                target.fader_path,
+                target.mute_path,
+            )
             return None
         return float(fader) * float(not muted)
 
@@ -649,7 +654,7 @@ class PanelController(ChangeHandler):
         except KeyError:
             multiplier = self._calculate_meter_multiplier(target)
             if multiplier is None:
-                return 1.0
+                multiplier = 1.0
             self._meter_multipliers[target.hwcid] = multiplier
             return multiplier
 

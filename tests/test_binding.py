@@ -530,6 +530,35 @@ async def test_panel_controller_meters(
     ]
 
 
+async def test_a_missing_meter_path_warns_once(store, ready_panel, http, caplog):
+    """A post-fader meter whose fader path the datastore lacks logs one
+    warning across meter updates."""
+    controller = _panel_controller(
+        {
+            METER_PATH: {
+                "display1": {
+                    **_mono_meter_display(METER_HWC),
+                    "pre_fader": False,
+                    "fader_path": MISSING_PATH,
+                    "mute_path": MUTE_PATH,
+                }
+            }
+        },
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+    )
+    with caplog.at_level(logging.WARNING, logger="binding"):
+        for _ in range(2):
+            await controller.on_change(
+                {f"{METER_PATH}/0": [motu.METER_SCALE]}, feed=FEED_METERS
+            )
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Meter {METER_HWC} shows pre-fader levels:"
+        f" {MISSING_PATH} or {MUTE_PATH} has no value"
+    ]
+
+
 @pytest.mark.parametrize(
     ("sample", "wakes"),
     [
