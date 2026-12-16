@@ -531,6 +531,36 @@ async def test_panel_controller_meters(
 
 
 @pytest.mark.parametrize(
+    ("sample", "wakes"),
+    [
+        pytest.param(motu.METER_SCALE, True, id="signal"),
+        pytest.param(0, False, id="silence"),
+    ],
+)
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_silent_meters_are_sent_without_waking_the_panel(
+    store, ready_panel, http, sample, wakes
+):
+    """Meters that drop to silence are still sent, so that they read empty, but
+    only a signal wakes the panel."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    update = {f"{METER_PATH}/0": [sample], f"{METER_PATH}/peaks": [sample]}
+    controller = _panel_controller(
+        {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+        meters_data=update,
+    )
+    ready_panel.last_activity = 0.0
+    ready_panel.sent.clear()
+    await controller.on_change(update, feed=FEED_METERS)
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
+    assert (ready_panel.cmd_wakeup() in ready_panel.sent) == wakes
+    assert (ready_panel.last_activity > 0) == wakes
+
+
+@pytest.mark.parametrize(
     ("hwcids", "feedback", "meters", "warns", "logged"),
     [
         pytest.param(

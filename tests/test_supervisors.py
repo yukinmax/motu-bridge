@@ -59,6 +59,7 @@ DATASTORE_SUBJECT = "MOTU datastore poll"
 # The calls an OutageLog gets, as the outage_calls fixture records them.
 OUTAGE_RECOVERED = ("recovered",)
 MOTU_REQUEST_FAILED = ("failed", "down", MOTU_POLL_TEST_RETRY_INTERVAL)
+MOTU_REQUEST_FAILED_RETRIED_AT_ONCE = ("failed", "down", 0)
 MOTU_UNEXPECTED_FAILED = (
     "failed",
     "unexpected RuntimeError",
@@ -582,52 +583,162 @@ async def test_a_panel_recovery_is_logged_as_soon_as_the_panel_is_ready(
 
 
 @pytest.mark.parametrize(
-    ("script", "outage"),
+    ("immediate_retries", "script", "calls", "outage"),
     [
         pytest.param(
+            0,
             [MOTU_REQUEST_FAILS] * 3,
+            ["refresh", "handle_outage", "refresh", "refresh", "refresh"],
             [MOTU_REQUEST_FAILED] * 3,
-            id="every-failed-sync-is-retried-after-the-interval",
+            id="no-immediate-retry-a-failed-sync-is-an-outage-at-once",
         ),
         pytest.param(
-            [MOTU_CALL_RETURNS, MOTU_REQUEST_FAILS, MOTU_REQUEST_FAILS],
-            [OUTAGE_RECOVERED, MOTU_REQUEST_FAILED, MOTU_REQUEST_FAILED],
-            id="a-failed-poll-is-retried-after-the-interval",
+            1,
+            [MOTU_REQUEST_FAILS] * 3,
+            ["refresh", "refresh", "handle_outage", "refresh", "refresh"],
+            [MOTU_REQUEST_FAILED_RETRIED_AT_ONCE] + [MOTU_REQUEST_FAILED] * 2,
+            id="one-immediate-retry-a-failed-sync-is-retried-at-once-then-after-the-interval",
         ),
         pytest.param(
+            0,
             [
-                MOTU_REQUEST_FAILS,
                 MOTU_REQUEST_FAILS,
                 MOTU_CALL_RETURNS,
                 MOTU_REQUEST_FAILS,
                 MOTU_CALL_RETURNS,
             ],
             [
-                MOTU_REQUEST_FAILED,
+                "refresh",
+                "handle_outage",
+                "refresh",
+                "poll",
+                "handle_outage",
+                "refresh",
+                "poll",
+            ],
+            [
                 MOTU_REQUEST_FAILED,
                 OUTAGE_RECOVERED,
                 MOTU_REQUEST_FAILED,
                 OUTAGE_RECOVERED,
             ],
-            id="a-successful-refresh-ends-the-outage",
+            id="no-immediate-retry-every-failed-request-is-an-outage",
         ),
+        pytest.param(
+            1,
+            [MOTU_REQUEST_FAILS] * 2
+            + [MOTU_CALL_RETURNS, MOTU_REQUEST_FAILS, MOTU_REQUEST_FAILS],
+            [
+                "refresh",
+                "refresh",
+                "handle_outage",
+                "refresh",
+                "poll",
+                "refresh",
+                "handle_outage",
+                "refresh",
+            ],
+            [
+                MOTU_REQUEST_FAILED_RETRIED_AT_ONCE,
+                MOTU_REQUEST_FAILED,
+                OUTAGE_RECOVERED,
+                MOTU_REQUEST_FAILED_RETRIED_AT_ONCE,
+                MOTU_REQUEST_FAILED,
+            ],
+            id="one-immediate-retry-the-outage-is-handled-once-per-outage",
+        ),
+        pytest.param(
+            2,
+            [MOTU_REQUEST_FAILS] * 4,
+            [
+                "refresh",
+                "refresh",
+                "refresh",
+                "handle_outage",
+                "refresh",
+                "refresh",
+            ],
+            [MOTU_REQUEST_FAILED_RETRIED_AT_ONCE] * 2 + [MOTU_REQUEST_FAILED] * 2,
+            id="two-immediate-retries-the-outage-is-handled-once",
+        ),
+    ],
+)
+async def test_motu_poll_retries(
+    supervise_motu, outage_calls, monkeypatch, immediate_retries, script, calls, outage
+):
+    """The first immediate_retries failed requests after a successful refresh
+    are retried at once, without telling the endpoint. The next one calls its
+    handle_outage() and is retried after the retry interval, and so are the
+    later ones. A successful refresh starts the count over."""
+    monkeypatch.setattr(supervisors, "MOTU_POLL_IMMEDIATE_RETRIES", immediate_retries)
+    datastore = FakeSupervisedEndpoint("datastore", *script)
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
+    await datastore.wait_until_script_used_up()
+    assert datastore.calls == calls
+    assert outage_calls[DATASTORE_SUBJECT] == outage
+
+
+@pytest.mark.parametrize(
+    ("script", "calls", "outage"),
+    [
         pytest.param(
             [MOTU_CALL_RETURNS, MOTU_RAISES_UNEXPECTEDLY, MOTU_RAISES_UNEXPECTEDLY],
+            ["refresh", "poll", "handle_outage", "refresh", "refresh"],
             [OUTAGE_RECOVERED, MOTU_UNEXPECTED_FAILED, MOTU_UNEXPECTED_FAILED],
             id="unexpected-errors-are-retried-after-the-interval",
         ),
         pytest.param(
             [MOTU_CALL_RETURNS, MOTU_CALL_RETURNS],
+            ["refresh", "poll", "handle_outage", "refresh"],
             [OUTAGE_RECOVERED, MOTU_POLL_ENDED],
             id="a-poll-that-returns-is-retried-after-the-interval",
         ),
+        pytest.param(
+            [
+                MOTU_CALL_RETURNS,
+                MOTU_CALL_RETURNS,
+                MOTU_RAISES_UNEXPECTEDLY,
+                MOTU_CALL_RETURNS,
+                MOTU_CALL_RETURNS,
+            ],
+            [
+                "refresh",
+                "poll",
+                "handle_outage",
+                "refresh",
+                "refresh",
+                "poll",
+                "handle_outage",
+                "refresh",
+            ],
+            [
+                OUTAGE_RECOVERED,
+                MOTU_POLL_ENDED,
+                MOTU_UNEXPECTED_FAILED,
+                OUTAGE_RECOVERED,
+                MOTU_POLL_ENDED,
+            ],
+            id="a-poll-that-returns-is-handled-once-per-outage",
+        ),
+        pytest.param(
+            [MOTU_REQUEST_FAILS, MOTU_RAISES_UNEXPECTEDLY],
+            ["refresh", "refresh", "handle_outage", "refresh"],
+            [MOTU_REQUEST_FAILED_RETRIED_AT_ONCE, MOTU_UNEXPECTED_FAILED],
+            id="a-failed-request-retried-at-once-then-a-bug",
+        ),
     ],
 )
-async def test_motu_poll_retries(supervise_motu, outage_calls, script, outage):
+async def test_a_motu_poll_bug_is_an_outage_retried_after_the_interval(
+    supervise_motu, outage_calls, script, calls, outage
+):
+    """An unexpected error or a poll that returns is not a failed request, so
+    it is never retried at once. It is retried after the retry interval, and
+    the first failed attempt of an outage that waits calls handle_outage(),
+    once per outage."""
     datastore = FakeSupervisedEndpoint("datastore", *script)
-    meters = FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS)
-    supervise_motu(datastore, meters)
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
     await datastore.wait_until_script_used_up()
+    assert datastore.calls == calls
     assert outage_calls[DATASTORE_SUBJECT] == outage
 
 
@@ -639,6 +750,39 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
     supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
     await datastore.wait_until_script_used_up()
     assert datastore.calls == ["refresh", "refresh", "poll", "refresh"]
+
+
+async def test_a_failing_handle_outage_is_logged_and_polling_goes_on(
+    supervise_motu, caplog
+):
+    """An error from handle_outage() must not end the poller, since it would
+    end the supervisor's task group with it. It is logged after the warning of
+    the failure that is handled as the outage."""
+    caplog.set_level(logging.DEBUG, logger="supervisors")
+    datastore = FakeSupervisedEndpoint(
+        "datastore",
+        MOTU_REQUEST_FAILS,
+        MOTU_REQUEST_FAILS,
+        MOTU_CALL_RETURNS,
+        outage_error=UNEXPECTED_ERROR,
+    )
+    supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
+    await datastore.wait_until_script_used_up()
+    assert datastore.calls == ["refresh", "refresh", "handle_outage", "refresh", "poll"]
+    assert supervisor_failure_logs(caplog) == [
+        (
+            logging.WARNING,
+            "MOTU datastore poll failed (down); retrying...",
+            None,
+        ),
+        (
+            logging.DEBUG,
+            "MOTU datastore poll failed again (down); retrying in "
+            f"{MOTU_POLL_TEST_RETRY_INTERVAL} s (failed attempts: 2)",
+            None,
+        ),
+        (logging.ERROR, "Handling the MOTU datastore poll outage failed", RuntimeError),
+    ]
 
 
 @pytest.mark.parametrize(

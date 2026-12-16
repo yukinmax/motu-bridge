@@ -237,9 +237,7 @@ class _Endpoint:
     async def refresh(self) -> dict | None:
         """Fetch the changes since the last refresh, in one attempt, and pass
         them to the change handlers. Returns them, or None when nothing
-        changed. Raises MotuRequestError and drops the ETag when the request
-        fails, so the next refresh fetches the full state: the MOTU resets its
-        ETag sequence on reboot.
+        changed. Raises MotuRequestError when the request fails.
 
         A response that holds the full state is diffed against the local copy,
         so only what differs from it counts as changed: either the endpoint
@@ -255,17 +253,13 @@ class _Endpoint:
         params["client"] = self.client_id
 
         sent_etag = self.etag
-        try:
-            response = await self.http.request(
-                self._url(),
-                params=params,
-                etag=sent_etag,
-                retries=0,
-                attempt_timeout=self.refresh_timeout,
-            )
-        except MotuRequestError:
-            self.etag = None
-            raise
+        response = await self.http.request(
+            self._url(),
+            params=params,
+            etag=sent_etag,
+            retries=0,
+            attempt_timeout=self.refresh_timeout,
+        )
         if response.status_code == 304:
             logger.debug("Not modified: %s", self.base_path)
             return None
@@ -294,6 +288,12 @@ class _Endpoint:
         if had_baseline:
             await self._change_handlers.on_change(data_diff, feed=self.feed)
         return data_diff
+
+    async def handle_outage(self) -> None:
+        """Drops the ETag, so that the next refresh fetches the full state: the
+        MOTU may reboot during an outage, and it resets its ETag sequence on
+        reboot."""
+        self.etag = None
 
     def _with_derived_changes(self, data_diff: dict) -> dict:
         """data_diff, stored in the local copy, with the changes that follow
@@ -446,6 +446,23 @@ class Meters(_Endpoint):
             except ValueError:
                 continue
             return
+
+    @override
+    async def handle_outage(self) -> None:
+        """Also zero every level slot and pass the current sample, with the
+        peaks recomputed from the zeros, to the change handlers, so that the
+        meters read empty instead of freezing on the last level. The
+        next refresh sends the full state, which is diffed against the zeros,
+        so it restores the levels."""
+        await super().handle_outage()
+        if not self.data:
+            return
+        for path, samples in self.data.items():
+            if not path.endswith("/peaks"):
+                self.data[path] = [0] * len(samples)
+        current = f"mix/level/{self.current_index}"
+        diff = self._with_derived_changes({current: self.data[current]})
+        await self._change_handlers.on_change(diff, feed=self.feed)
 
     @override
     def _with_derived_changes(self, data_diff: dict) -> dict:
