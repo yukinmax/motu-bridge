@@ -2,9 +2,6 @@ name: OSV-Scanner PR
 
 on:
   pull_request:
-    paths:
-      - uv.lock
-      - .github/workflows/osv-scanner-pr.yml
 
 permissions: {}
 
