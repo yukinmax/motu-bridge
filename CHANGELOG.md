@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/yukinmax/motu-bridge/compare/v0.11.2...v0.11.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* Retry a failed MOTU poll once, then zero meters ([#98](https://github.com/yukinmax/motu-bridge/issues/98)) ([40fb424](https://github.com/yukinmax/motu-bridge/commit/40fb424b12f7654e6afe3d0a19d136aa0c0cc015))
+
 ## [0.11.2](https://github.com/yukinmax/motu-bridge/compare/v0.11.1...v0.11.2) (2026-12-15)
 
 
