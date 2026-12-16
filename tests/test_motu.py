@@ -410,8 +410,9 @@ async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder
 async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
     datastore, http, recorder
 ):
-    """A failed refresh drops the ETag, so the next one fetches the full state,
-    and only what differs from the local copy is passed on."""
+    """After an outage is handled the ETag is gone, so the next refresh
+    fetches the full state, and only what differs from the local copy is passed
+    on."""
     http.responses = [
         _ok({"a": 1, "b": 2}, "1"),
         motu.MotuRequestError("down"),
@@ -420,18 +421,19 @@ async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
     await datastore.refresh()
     with pytest.raises(motu.MotuRequestError):
         await datastore.refresh()
+    await datastore.handle_outage()
     assert await datastore.refresh() == {"b": 3, "c": 4}
     assert [r["etag"] for r in http.requests] == [None, "1", None]
     assert datastore.data == {"a": 1, "b": 3, "c": 4}
     assert recorder.changes == [({"b": 3, "c": 4}, "datastore", None)]
 
 
-async def test_datastore_refresh_failure_raises_and_drops_the_etag(datastore, http):
+async def test_datastore_refresh_failure_raises_and_keeps_the_etag(datastore, http):
     http.responses = [_ok({"a": 1}, "1"), motu.MotuRequestError("down")]
     await datastore.refresh()
     with pytest.raises(motu.MotuRequestError):
         await datastore.refresh()
-    assert datastore.etag is None
+    assert datastore.etag == "1"
     assert [r["retries"] for r in http.requests] == [0, 0]
 
 
@@ -494,3 +496,56 @@ async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
     assert diff == {f"{METER_PATH}/1": [3, 5], f"{METER_PATH}/peaks": [3, 5]}
     assert meters.current_index == 1
     assert recorder.changes == [(diff, "meters", None)]
+
+
+@pytest.mark.parametrize(
+    ("data", "zeroed", "changes"),
+    [
+        pytest.param({}, {}, [], id="no-data"),
+        pytest.param(
+            {
+                f"{METER_PATH}/0": [1, 2],
+                f"{METER_PATH}/1": [3, 0],
+                f"{METER_PATH}/peaks": [3, 2],
+            },
+            {
+                f"{METER_PATH}/0": [0, 0],
+                f"{METER_PATH}/1": [0, 0],
+                f"{METER_PATH}/peaks": [0, 0],
+            },
+            [
+                (
+                    {f"{METER_PATH}/1": [0, 0], f"{METER_PATH}/peaks": [0, 0]},
+                    "meters",
+                    None,
+                )
+            ],
+            id="levels",
+        ),
+    ],
+)
+async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
+    meters, recorder, data, zeroed, changes
+):
+    """The change is the current slot and the peaks, as a refresh passes them."""
+    meters.data = dict(data)
+    meters.current_index = 1 if data else None
+    await meters.handle_outage()
+    assert meters.data == zeroed
+    assert recorder.changes == changes
+
+
+async def test_meters_refresh_after_an_outage_restores_the_levels(
+    meters, http, recorder
+):
+    """The full state is diffed against the zeros, so it brings the levels
+    back."""
+    levels = {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}
+    http.responses = [_ok(levels), _ok(levels, "5")]
+    await meters.refresh()
+    await meters.handle_outage()
+    diff = await meters.refresh()
+    assert diff == {**levels, f"{METER_PATH}/peaks": [3, 2]}
+    assert meters.data == diff
+    assert recorder.changes[-1] == (diff, "meters", None)
+    assert [r["etag"] for r in http.requests] == [None, None]

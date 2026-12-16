@@ -715,7 +715,11 @@ class PanelController(ChangeHandler):
         """The panel messages for a meters diff, for the meters in hwcids or for
         all of them."""
         # TODO: Only send audio_meter during feedback init
-        self._panel.last_activity = time.perf_counter()
+        # Silence is still sent, so that the meters drop to empty, but it does
+        # not wake the panel.
+        has_signal = not self._ms.idle
+        if has_signal:
+            self._panel.last_activity = time.perf_counter()
         displays = self._meter_targets
         if not displays:
             logger.warning("path mix/level is not mapped")
@@ -728,7 +732,8 @@ class PanelController(ChangeHandler):
             return []
         prev_levels = self._ms.previous_levels
         prev_peaks = self._last_peaks
-        await self._panel.wakeup()
+        if has_signal:
+            await self._panel.wakeup()
         messages = []
         for target in displays:
             audio_meter = target.audio_meter

@@ -291,12 +291,19 @@ class FakeSupervisedEndpoint:
     one per refresh() or poll(). Once the script is used up, the call waits
     until it is canceled.
 
-    Records each call in calls, as "refresh" or "poll", and the calls that were
-    canceled in canceled_calls.
+    Records each call in calls, as "refresh", "poll" or "handle_outage", and
+    the calls that were canceled in canceled_calls. handle_outage() is not
+    scripted: it raises outage_error when one is given.
     """
 
-    def __init__(self, base_path: str, *script: EndpointCall) -> None:
+    def __init__(
+        self,
+        base_path: str,
+        *script: EndpointCall,
+        outage_error: Exception | None = None,
+    ) -> None:
         self.base_path = base_path
+        self._outage_error = outage_error
         self.calls: list[str] = []
         self.canceled_calls: list[str] = []
         self._script = list(script)
@@ -310,6 +317,11 @@ class FakeSupervisedEndpoint:
     async def poll(self) -> None:
         self.calls.append("poll")
         await self._run_next_call("poll")
+
+    async def handle_outage(self) -> None:
+        self.calls.append("handle_outage")
+        if self._outage_error is not None:
+            raise self._outage_error
 
     async def _run_next_call(self, name: str) -> None:
         """Run the next scripted call, or wait until canceled when the script is

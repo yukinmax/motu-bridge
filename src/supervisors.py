@@ -12,6 +12,9 @@ from motu import MotuRequestError
 
 # Seconds a MotuSupervisor waits before it starts a failed poll again.
 MOTU_POLL_RETRY_INTERVAL = 5.0
+# Failed MOTU requests of an outage that are retried at once, before the
+# endpoint is told about the outage.
+MOTU_POLL_IMMEDIATE_RETRIES = 1
 
 logger = logging.getLogger(__name__)
 
@@ -204,11 +207,19 @@ class SupervisedEndpoint(Protocol):
 
     async def poll(self) -> None: ...
 
+    async def handle_outage(self) -> None: ...
+
 
 class _EndpointPoller:
-    """Keeps one MOTU endpoint refreshed and polled, and retries every failed
+    """Keeps one MOTU endpoint refreshed and polled, and retries a failed
     attempt after MOTU_POLL_RETRY_INTERVAL. A run of failed attempts is one
-    outage, logged by an OutageLog: it ends when a refresh succeeds."""
+    outage, logged by an OutageLog: it ends when a refresh succeeds.
+
+    The first MOTU_POLL_IMMEDIATE_RETRIES failed requests of an outage are
+    retried at once, in case the MOTU only dropped the connection. Any other
+    failed attempt waits MOTU_POLL_RETRY_INTERVAL, and the first one of an
+    outage that does tells the endpoint with handle_outage(), once per
+    outage."""
 
     def __init__(
         self,
@@ -223,22 +234,45 @@ class _EndpointPoller:
         self._endpoint = endpoint
         self._starts_after = starts_after
         self._outage = OutageLog(self.name)
+        # The failed requests since the last successful refresh.
+        self._request_failures = 0
+        # Whether the endpoint was told about the current outage.
+        self._outage_handled = False
 
     async def run(self) -> None:
-        """Attempt, and attempt again after a failure, until canceled."""
+        """Attempt, and attempt again after a failure, until canceled. A
+        failure that is not a failed request is a bug, which is retried after
+        MOTU_POLL_RETRY_INTERVAL, so it does not flood the log."""
         if self._starts_after is not None:
             await self._starts_after.wait()
         while True:
             error = None
+            retry_in = MOTU_POLL_RETRY_INTERVAL
             try:
                 await self._attempt()
-            except (MotuRequestError, _AttemptFailed) as e:
+            except MotuRequestError as e:
+                reason = e.reason
+                self._request_failures += 1
+                if self._request_failures <= MOTU_POLL_IMMEDIATE_RETRIES:
+                    retry_in = 0
+            except _AttemptFailed as e:
                 reason = e.reason
             except Exception as e:
                 error = e
                 reason = f"unexpected {type(e).__name__}"
-            self._outage.failed(reason, MOTU_POLL_RETRY_INTERVAL, error)
-            await asyncio.sleep(MOTU_POLL_RETRY_INTERVAL)
+            self._outage.failed(reason, retry_in, error)
+            if retry_in and not self._outage_handled:
+                self._outage_handled = True
+                await self._handle_outage()
+            await asyncio.sleep(retry_in)
+
+    async def _handle_outage(self) -> None:
+        """Tell the endpoint about the outage. An error is logged and goes no
+        further, since it would end run()."""
+        try:
+            await self._endpoint.handle_outage()
+        except Exception:
+            logger.exception("Handling the %s outage failed", self.name)
 
     async def _attempt(self) -> None:
         """Refresh the endpoint, then poll it until the poll ends. Raises
@@ -248,6 +282,8 @@ class _EndpointPoller:
         await self._endpoint.refresh()
         self.synced.set()
         self._outage.recovered()
+        self._request_failures = 0
+        self._outage_handled = False
         await self._endpoint.poll()
         logger.error("Polling MOTU %s ended unexpectedly", self._endpoint.base_path)
         raise _AttemptFailed("poll ended unexpectedly")
@@ -263,10 +299,6 @@ class MotuSupervisor:
     Each attempt refreshes the endpoint, then polls it. An endpoint is synced
     by its first successful refresh; wait_synced() waits for both. Whether a
     refresh passes its changes to the change handlers is up to the endpoint.
-
-    Every failed attempt, whatever its ending, is retried after
-    MOTU_POLL_RETRY_INTERVAL, so a bug that ends every poll does not flood the
-    log.
     """
 
     def __init__(
