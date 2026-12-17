@@ -26,7 +26,7 @@ panel_host = "waveboard"
 panel_port = 9923
 
 # Address and port the REST API listens on
-api_host = "0.0.0.0"
+api_host = "127.0.0.1"
 api_port = 5000
 
 # CRITICAL, ERROR, WARNING, INFO or DEBUG

@@ -23,7 +23,7 @@ In scope are the bridge code in this repository and the image published at `ghcr
 
 The firmware of the MOTU interface and the SKAARHOJ panel is out of scope. Report problems in it to MOTU or SKAARHOJ.
 
-motu-bridge is built for a trusted local network. The REST API has no authentication, so bind it to one address with `MOTU_BRIDGE_API_HOST` and publish its port only where it is needed.
+motu-bridge is built for a trusted local network. The REST API has no authentication, so bind it to one address with `MOTU_BRIDGE_API_HOST` and publish its port only where it is needed. By default the API listens on localhost (`127.0.0.1`), while the Docker image listens on all interfaces (`0.0.0.0`).
 
 ## Verifying images
 

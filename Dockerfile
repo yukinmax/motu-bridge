@@ -43,5 +43,6 @@ USER motu
 # Expose ports and define execution entry points
 EXPOSE 5000
 ENV PYTHONUNBUFFERED=1
+ENV MOTU_BRIDGE_API_HOST=0.0.0.0
 ENTRYPOINT ["python", "-m", "hypercorn", "api:app"]
 CMD ["--config", "file:hypercorn_config.py"]
