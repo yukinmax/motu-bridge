@@ -272,13 +272,15 @@ class MotuController(ChangeHandler):
         try:
             await self._mixer.write(path, value, scale, origin=origin)
         except mixer.MixerError as e:
-            logger.warning("Unable to set path %s to %s: %s", path, value, e)
+            log = logger.debug if isinstance(e, mixer.Unavailable) else logger.warning
+            log("Unable to set path %s to %s: %s", path, value, e)
 
     async def _toggle(self, path: str, *, origin: str | None = None) -> None:
         try:
             await self._mixer.toggle(path, origin=origin)
         except mixer.MixerError as e:
-            logger.warning("Unable to toggle path %s: %s", path, e)
+            log = logger.debug if isinstance(e, mixer.Unavailable) else logger.warning
+            log("Unable to toggle path %s: %s", path, e)
 
     @override
     async def on_change(

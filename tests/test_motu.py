@@ -391,6 +391,40 @@ async def test_datastore_set_failure_raises(datastore, http, recorder):
     assert recorder.changes == []
 
 
+async def test_datastore_set_during_an_outage_is_skipped(datastore, http, recorder):
+    """During an outage a write raises without being sent, and changes
+    nothing."""
+    await datastore.handle_outage()
+    with pytest.raises(motu.MotuUnreachableError, match="MOTU is unreachable"):
+        await datastore.set(MUTE_PATH, 1.0)
+    assert http.requests == []
+    assert datastore.data == {}
+    assert recorder.changes == []
+
+
+async def test_datastore_failed_refresh_during_an_outage_keeps_writes_skipped(
+    datastore, http
+):
+    """A refresh that fails during an outage does not end it, so writes stay
+    skipped."""
+    await datastore.handle_outage()
+    http.responses = [motu.MotuRequestError("down")]
+    with pytest.raises(motu.MotuRequestError):
+        await datastore.refresh()
+    with pytest.raises(motu.MotuUnreachableError):
+        await datastore.set(MUTE_PATH, 1.0)
+    assert len(http.requests) == 1
+
+
+async def test_datastore_set_failure_does_not_block_the_next_write(datastore, http):
+    """A failed write does not start an outage, so the next write is sent."""
+    http.responses = [motu.MotuRequestError("down")]
+    with pytest.raises(motu.MotuRequestError):
+        await datastore.set(MUTE_PATH, 1.0)
+    assert await datastore.set(MUTE_PATH, 1.0) == 1.0
+    assert len(http.requests) == 2
+
+
 async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder):
     """The first refresh seeds the local copy without notifying anyone."""
     http.responses = [
@@ -426,6 +460,26 @@ async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
     assert [r["etag"] for r in http.requests] == [None, "1", None]
     assert datastore.data == {"a": 1, "b": 3, "c": 4}
     assert recorder.changes == [({"b": 3, "c": 4}, "datastore", None)]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(_ok({MUTE_PATH: 1.0}, "2"), id="changed"),
+        pytest.param(_ok({MUTE_PATH: 0.0}, "2"), id="unchanged"),
+        pytest.param(NOT_MODIFIED, id="not-modified"),
+    ],
+)
+async def test_datastore_refresh_after_an_outage_allows_writes_again(
+    datastore, http, response
+):
+    """The first successful refresh after an outage, changed or not, lets
+    writes through again."""
+    datastore.data = {MUTE_PATH: 0.0}
+    await datastore.handle_outage()
+    http.responses = [response]
+    await datastore.refresh()
+    assert await datastore.set(MUTE_PATH, 1.0) == 1.0
 
 
 async def test_datastore_refresh_failure_raises_and_keeps_the_etag(datastore, http):

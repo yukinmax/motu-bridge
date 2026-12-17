@@ -24,6 +24,7 @@ UNMATCHED_PATH = "unmatched"
 # REST API status for each MixerError.
 ERROR_STATUS: dict[type[mixer.MixerError], int] = {
     mixer.NotLoaded: 503,
+    mixer.Unavailable: 503,
     mixer.NotFound: 404,
     mixer.Rejected: 502,
     mixer.ReadOnly: 400,

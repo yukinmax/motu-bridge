@@ -541,6 +541,26 @@ async def test_errors_rejected(client, store, method, url, body):
     assert store.data == before
 
 
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        pytest.param("PUT", {"value": True}, id="put"),
+        pytest.param("POST", None, id="post"),
+    ],
+)
+async def test_errors_unavailable_during_an_outage(client, store, method, body):
+    """A write skipped during an outage is a 503, and changes nothing."""
+    store.unreachable = True
+    before = dict(store.data)
+    assert await request(client, method, MUTE_URL, body) == (
+        503,
+        {"error": "MOTU is unreachable"},
+    )
+    assert not store.writes
+    assert store.data == before
+    assert await request(client, "GET", MUTE_URL) == (200, {"value": False})
+
+
 async def test_errors_unexpected(client, monkeypatch):
     async def fail(*_args, **_kwargs):
         raise RuntimeError("boom")

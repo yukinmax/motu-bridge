@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol, override
 
-from motu import DEVICE_DECIMALS, MotuRequestError
+from motu import DEVICE_DECIMALS, MotuRequestError, MotuUnreachableError
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,10 @@ class NotToggleable(MixerError):
 
 
 class Rejected(MixerError):
+    pass
+
+
+class Unavailable(MixerError):
     pass
 
 
@@ -304,7 +308,8 @@ class Store(Protocol):
         self, path: str, value: Any, *, origin: str | None = None
     ) -> Any | None:
         """Write value; None when the MOTU answers with a status that a write
-        does not expect. Raises motu.MotuRequestError when the request fails.
+        does not expect. Raises motu.MotuRequestError when the request fails,
+        and motu.MotuUnreachableError while the store is in an outage.
 
         origin optionally identifies what triggered the change, so receivers
         can skip echoing it back.
@@ -469,6 +474,8 @@ class MixerService:
     async def _set(self, path: str, value: float, origin: str | None) -> None:
         try:
             accepted = await self._store.set(path, value, origin=origin)
+        except MotuUnreachableError as e:
+            raise Unavailable(str(e)) from e
         except MotuRequestError as e:
             raise Rejected(
                 f"MOTU did not accept the change to {path} ({e.reason})"
