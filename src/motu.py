@@ -82,6 +82,10 @@ class MotuRequestError(Exception):
         self.reason = reason
 
 
+class MotuUnreachableError(Exception):
+    """A write was skipped because the MOTU is in an outage."""
+
+
 class HTTPClient:
     """Shared aiohttp session with retries and Motu-oriented defaults."""
 
@@ -225,6 +229,8 @@ class _Endpoint:
         # Set by the first refresh that stores data, so that the local copy is
         # something to compare the next refresh with.
         self._has_baseline = False
+        # Set by handle_outage(), cleared by the next successful refresh.
+        self._in_outage = False
         self._change_handlers = ChangeHandlers()
 
     @property
@@ -260,6 +266,7 @@ class _Endpoint:
             retries=0,
             attempt_timeout=self.refresh_timeout,
         )
+        self._in_outage = False
         if response.status_code == 304:
             logger.debug("Not modified: %s", self.base_path)
             return None
@@ -290,9 +297,11 @@ class _Endpoint:
         return data_diff
 
     async def handle_outage(self) -> None:
-        """Drops the ETag, so that the next refresh fetches the full state: the
-        MOTU may reboot during an outage, and it resets its ETag sequence on
-        reboot."""
+        """Marks the endpoint as in an outage, until its next successful
+        refresh, and drops the ETag, so that the next refresh fetches the full
+        state: the MOTU may reboot during an outage, and it resets its ETag
+        sequence on reboot."""
+        self._in_outage = True
         self.etag = None
 
     def _with_derived_changes(self, data_diff: dict) -> dict:
@@ -354,13 +363,16 @@ class DataStore(_Endpoint):
         """Write value to path; the stored value, or None if the MOTU answered
         with a status other than 200 and 204, which a write does not expect.
         Raises MotuRequestError, without changing the local copy, when the
-        request fails.
+        request fails. Raises MotuUnreachableError, without sending anything,
+        while in an outage.
 
         value is first normalized to what the MOTU stores (device_value), and
         that is both sent and kept in the local copy. Our own writes are left
         out of the long poll, so the local copy then matches the device. origin
         is passed on to the change handler for echo suppression.
         """
+        if self._in_outage:
+            raise MotuUnreachableError("MOTU is unreachable")
         value = device_value(value)
         data = f"json={json.dumps({path: value})}".encode()
         response = await self.http.request(

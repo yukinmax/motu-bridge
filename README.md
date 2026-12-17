@@ -280,7 +280,7 @@ Errors are returned as JSON of the form `{"error": "description"}` with one of t
 - `404`: the MOTU has no value at the requested path, or the URL does not exist
 - `405`: the HTTP method is not supported for the URL
 - `502`: the MOTU did not accept a change
-- `503`: the MOTU data has not been loaded yet
+- `503`: the MOTU data has not been loaded yet, or the MOTU is unreachable and a change is skipped
 
 For example:
 

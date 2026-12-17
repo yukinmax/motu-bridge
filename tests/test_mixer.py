@@ -679,3 +679,20 @@ async def test_service_rejected(store, service, operation, args):
     ):
         await _call(service, operation, *args)
     assert store.data[MUTE_PATH] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("operation", "args"),
+    [
+        pytest.param("write", (MUTE_PATH, True), id="write"),
+        pytest.param("toggle", (MUTE_PATH,), id="toggle"),
+    ],
+)
+async def test_service_unavailable_during_an_outage(store, service, operation, args):
+    """A write skipped during an outage raises Unavailable, and reads still
+    return the stored value."""
+    store.unreachable = True
+    with pytest.raises(mixer.Unavailable, match="MOTU is unreachable"):
+        await _call(service, operation, *args)
+    assert not store.writes
+    assert service.read(MUTE_PATH).value is False

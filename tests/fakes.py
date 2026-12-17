@@ -22,7 +22,8 @@ OK_STATUSES = (200, 204, 304)
 class FakeStore:
     """An in-memory mixer.Store that records writes.
 
-    With reject set, writes fail like a MOTU that does not answer them.
+    With reject set, writes fail like a MOTU that does not answer them. With
+    unreachable set, writes are skipped as during an outage.
     """
 
     def __init__(self, data: dict) -> None:
@@ -30,11 +31,14 @@ class FakeStore:
         self.writes: list[tuple[str, Any]] = []
         self.origins: list[str | None] = []
         self.reject = False
+        self.unreachable = False
 
     def get(self, path: str) -> Any | None:
         return self.data.get(path)
 
     async def set(self, path: str, value: Any, *, origin: str | None = None) -> Any:
+        if self.unreachable:
+            raise motu.MotuUnreachableError("MOTU is unreachable")
         self.writes.append((path, value))
         self.origins.append(origin)
         if self.reject:

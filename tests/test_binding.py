@@ -203,16 +203,9 @@ def _panel_controller(
 
 
 @pytest.fixture
-async def controller(
-    store,
-    http,
-    ready_panel,
-    recorder,
-    short_availability_report_settle_delay,  # noqa: ARG001
-) -> binding.MotuController:
-    """Both controllers around a DataStore over the fake HTTP client, as api.py
-    wires them, with the feedback controls available. The DataStore shares the
-    fake store's data, and the recorder gets its changes."""
+def datastore(store, http) -> motu.DataStore:
+    """A DataStore over the fake HTTP client that shares the fake store's
+    data."""
     ds = motu.DataStore(
         http,
         host="motu",
@@ -223,11 +216,27 @@ async def controller(
         mutate_retry_interval=0,
     )
     ds.data = store.data
-    feedback = _panel_controller(FEEDBACK, panel=ready_panel, datastore=ds, http=http)
-    ds.add_change_handler(feedback)
-    ds.add_change_handler(recorder)
+    return ds
+
+
+@pytest.fixture
+async def controller(
+    datastore,
+    http,
+    ready_panel,
+    recorder,
+    short_availability_report_settle_delay,  # noqa: ARG001
+) -> binding.MotuController:
+    """Both controllers around a DataStore over the fake HTTP client, as api.py
+    wires them, with the feedback controls available. The DataStore shares the
+    fake store's data, and the recorder gets its changes."""
+    feedback = _panel_controller(
+        FEEDBACK, panel=ready_panel, datastore=datastore, http=http
+    )
+    datastore.add_change_handler(feedback)
+    datastore.add_change_handler(recorder)
     await handle_raw_panel_map_until_reported(ready_panel, ALL_CONTROLS)
-    service = MixerService(ds, scales=binding.FADER_SCALES)
+    service = MixerService(datastore, scales=binding.FADER_SCALES)
     return binding.MotuController(binding.ControlMap.from_raw(CONTROLS), service)
 
 
@@ -437,6 +446,46 @@ async def test_motu_controller_logs_rejected_writes(
     http.responses = [motu.MotuRequestError("down")]
     await controller.process_hwc(hwcid, value)
     assert warning in caplog.text
+    assert store.data == before
+    assert panel.sent == []
+
+
+@pytest.mark.parametrize(
+    ("hwcid", "value", "message"),
+    [
+        pytest.param(
+            FADER_HWC,
+            "600",
+            f"Unable to set path {SEND_PATH} to 600: MOTU is unreachable",
+            id="fader",
+        ),
+        pytest.param(
+            MUTE_BUTTON_HWC,
+            "Down",
+            f"Unable to toggle path {MUTE_PATH}: MOTU is unreachable",
+            id="toggle",
+        ),
+        pytest.param(
+            OVERRIDE_BUTTON_HWC,
+            "Down",
+            f"Unable to set path {OVERRIDE_PATH} to -1.0: MOTU is unreachable",
+            id="override",
+        ),
+    ],
+)
+async def test_motu_controller_logs_skipped_writes_at_debug(
+    controller, datastore, http, panel, store, caplog, hwcid, value, message
+):
+    """A write skipped during an outage is logged at debug, not as a warning;
+    the store and panel are unchanged."""
+    before = dict(store.data)
+    await datastore.handle_outage()
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="binding"):
+        await controller.process_hwc(hwcid, value)
+    assert ("binding", logging.DEBUG, message) in caplog.record_tuples
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert http.requests == []
     assert store.data == before
     assert panel.sent == []
 
