@@ -289,7 +289,7 @@ class _Endpoint:
             return None
         self.data.update(data_diff)
         logger.debug("Modified: %s -> %s", self.base_path, data_diff)
-        data_diff = self._with_derived_changes(data_diff)
+        self._on_data_updated(data_diff)
         had_baseline = self._has_baseline
         self._has_baseline = True
         if had_baseline:
@@ -304,10 +304,8 @@ class _Endpoint:
         self._in_outage = True
         self.etag = None
 
-    def _with_derived_changes(self, data_diff: dict) -> dict:
-        """data_diff, stored in the local copy, with the changes that follow
-        from it, such as the meter peaks."""
-        return data_diff
+    def _on_data_updated(self, data_diff: dict) -> None:
+        """Called with data_diff after it is stored in the local copy."""
 
     def get(self, path: str) -> Any | None:
         return self.data.get(path)
@@ -419,6 +417,7 @@ class Meters(_Endpoint):
         self.refresh_params = {"meters": "mix/level"}
         self.client_id = generate_client_id()
         self.current_index: int | None = None
+        self.peaks: list[int] | None = None
 
     @property
     def previous_levels(self) -> list | None:
@@ -430,28 +429,22 @@ class Meters(_Endpoint):
     @property
     def idle(self) -> bool:
         """True when every peak is 0. False if peaks are not populated yet."""
-        peaks = self.data.get("mix/level/peaks")
-        if not peaks:
+        if not self.peaks:
             return False  # not populated yet
-        return not any(peaks)
+        return not any(self.peaks)
 
-    def _update_peaks(self) -> dict:
-        """Peak of each channel across the METER_SLOTS sample slots."""
-        filtered_data = {k: v for k, v in self.data.items() if not k.endswith("peaks")}
-        if not filtered_data:
-            return {}
-        peaks = {
-            "mix/level/peaks": [
-                max(values) for values in zip(*filtered_data.values(), strict=True)
-            ]
-        }
-        self.data.update(peaks)
-        logger.debug("Modified: %s -> %s", self.base_path, peaks)
-        return peaks
+    def _update_peaks(self) -> None:
+        """Set peaks to each channel's maximum across the level slots, or to
+        None when there are none."""
+        self.peaks = (
+            [max(values) for values in zip(*self.data.values(), strict=True)]
+            if self.data
+            else None
+        )
 
     def _set_current_index(self, data: dict) -> None:
         for key in data:
-            if not key.startswith("mix/level/") or key.endswith("peaks"):
+            if not key.startswith("mix/level/"):
                 continue
             try:
                 self.current_index = int(key.rsplit("/", 1)[-1])
@@ -461,23 +454,22 @@ class Meters(_Endpoint):
 
     @override
     async def handle_outage(self) -> None:
-        """Also zero every level slot and pass the current sample, with the
-        peaks recomputed from the zeros, to the change handlers, so that the
-        meters read empty instead of freezing on the last level. The
-        next refresh sends the full state, which is diffed against the zeros,
-        so it restores the levels."""
+        """Also zero every level slot and pass the current sample to the
+        change handlers, so that the meters read empty instead of freezing on
+        the last level. The next refresh sends the full state, which is diffed
+        against the zeros, so it restores the levels."""
         await super().handle_outage()
         if not self.data:
             return
         for path, samples in self.data.items():
-            if not path.endswith("/peaks"):
-                self.data[path] = [0] * len(samples)
+            self.data[path] = [0] * len(samples)
+        self._update_peaks()
         current = f"mix/level/{self.current_index}"
-        diff = self._with_derived_changes({current: self.data[current]})
-        await self._change_handlers.on_change(diff, feed=self.feed)
+        await self._change_handlers.on_change(
+            {current: self.data[current]}, feed=self.feed
+        )
 
     @override
-    def _with_derived_changes(self, data_diff: dict) -> dict:
+    def _on_data_updated(self, data_diff: dict) -> None:
         self._set_current_index(data_diff)
-        data_diff.update(self._update_peaks())
-        return data_diff
+        self._update_peaks()

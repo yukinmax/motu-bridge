@@ -440,7 +440,7 @@ class PanelController(ChangeHandler):
             if not targets:
                 continue
             if any(target.kind == "meter" for target in targets):
-                for i in [str(s) for s in range(motu.METER_SLOTS)] + ["peaks"]:
+                for i in range(motu.METER_SLOTS):
                     m_path = f"{path}/{i}"
                     v = self._ms.get(m_path)
                     if v is None:
@@ -634,21 +634,13 @@ class PanelController(ChangeHandler):
         return int(self._meter_scale.from_gain(value * multiplier / motu.METER_SCALE))
 
     @staticmethod
-    def _split_meter_payload(
-        data: dict,
-    ) -> tuple[list | None, list | None]:
-        """Return (level_samples, peak_samples) from a meters diff."""
+    def _level_samples(data: dict) -> list | None:
+        """Return the level samples from a meters diff, or None."""
         level_samples = None
-        peak_samples = None
         for key, samples in data.items():
-            if not key.startswith("mix/level"):
-                continue
-            suffix = key.rsplit("/", 1)[-1]
-            if suffix == "peaks":
-                peak_samples = samples
-            else:
+            if key.startswith("mix/level"):
                 level_samples = samples
-        return level_samples, peak_samples
+        return level_samples
 
     def _get_meter_multiplier(self, target: FeedbackTarget) -> float:
         try:
@@ -734,9 +726,10 @@ class PanelController(ChangeHandler):
         if hwcids is not None:
             displays = tuple(target for target in displays if target.hwcid in hwcids)
 
-        level_samples, peak_samples = self._split_meter_payload(d)
+        level_samples = self._level_samples(d)
         if level_samples is None:
             return []
+        peak_samples = self._ms.peaks
         prev_levels = self._ms.previous_levels
         prev_peaks = self._last_peaks
         if has_signal:

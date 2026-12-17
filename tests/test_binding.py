@@ -53,10 +53,9 @@ METER_MINUS_6_DB = 749  # gain 0.5: 1 + 999 * 53.98 / 72 = 749.96
 MINUS_5_DB = 0.562341  # 10 ** (-5 / 20), as the MOTU stores it
 PLUS_12_DB = 3.981072  # 10 ** (12 / 20)
 
-# Every slot and the peaks hold a full-scale sample on channel 0.
+# Every slot holds a full-scale sample on channel 0.
 FULL_SCALE_METERS_DATA = {
-    f"{METER_PATH}/{slot}": [motu.METER_SCALE]
-    for slot in [*map(str, range(motu.METER_SLOTS)), "peaks"]
+    f"{METER_PATH}/{slot}": [motu.METER_SCALE] for slot in range(motu.METER_SLOTS)
 }
 
 FEEDBACK = {
@@ -192,6 +191,7 @@ def _panel_controller(
         http, host="motu", port=80, refresh_timeout=None, idle_interval=0
     )
     meters.data = dict(meters_data or {})
+    meters._update_peaks()
     return binding.PanelController(
         binding.FeedbackMap.from_raw(feedback),
         panel=panel,
@@ -547,6 +547,8 @@ async def test_panel_controller_meters(
     the fader gain and drops to silence when muted."""
     await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
     store.data.update(initial)
+    # A full-scale sample on channel 0 is 0 dB.
+    update = {f"{METER_PATH}/0": [motu.METER_SCALE]}
     feedback = _panel_controller(
         {
             METER_PATH: {
@@ -564,15 +566,9 @@ async def test_panel_controller_meters(
         panel=ready_panel,
         datastore=store,
         http=http,
+        meters_data=update,
     )
-    # A full-scale sample on channel 0 is 0 dB.
-    await feedback.on_change(
-        {
-            f"{METER_PATH}/0": [motu.METER_SCALE],
-            f"{METER_PATH}/peaks": [motu.METER_SCALE],
-        },
-        feed=FEED_METERS,
-    )
+    await feedback.on_change(update, feed=FEED_METERS)
     assert ready_panel.sent == [
         ready_panel.cmd_wakeup(),
         ready_panel.hwc_meter(METER_HWC, mono=True, **meter),
@@ -622,7 +618,7 @@ async def test_silent_meters_are_sent_without_waking_the_panel(
     """Meters that drop to silence are still sent, so that they read empty, but
     only a signal wakes the panel."""
     await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
-    update = {f"{METER_PATH}/0": [sample], f"{METER_PATH}/peaks": [sample]}
+    update = {f"{METER_PATH}/0": [sample]}
     controller = _panel_controller(
         {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
         panel=ready_panel,
@@ -748,14 +744,10 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
         meters_data={
             f"{METER_PATH}/0": [motu.METER_SCALE],
             f"{METER_PATH}/1": [motu.METER_SCALE],
-            f"{METER_PATH}/peaks": [motu.METER_SCALE],
         },
     )
     controller._ms.current_index = 1
-    live_update = {
-        f"{METER_PATH}/1": [motu.METER_SCALE],
-        f"{METER_PATH}/peaks": [motu.METER_SCALE],
-    }
+    live_update = {f"{METER_PATH}/1": [motu.METER_SCALE]}
     await controller.on_change(live_update, feed=FEED_METERS)
     assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
 
@@ -784,10 +776,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
         pytest.param(
             FEED_METERS,
             {},
-            {
-                f"{METER_PATH}/0": [motu.METER_SCALE],
-                f"{METER_PATH}/peaks": [motu.METER_SCALE],
-            },
+            {f"{METER_PATH}/0": [motu.METER_SCALE]},
             METER_HWC,
             True,
             [],
