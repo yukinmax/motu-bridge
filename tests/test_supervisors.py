@@ -935,10 +935,8 @@ async def test_a_motu_sync_recovers_after_a_failed_request(
     async with asyncio.timeout(WAIT_TIMEOUT):
         await supervisor.wait_synced()
     assert motu_datastore.data == {MUTE_PATH: 1.0}
-    assert motu_meters.data == {
-        f"{METER_PATH}/0": [1, 2],
-        f"{METER_PATH}/peaks": [1, 2],
-    }
+    assert motu_meters.data == {f"{METER_PATH}/0": [1, 2]}
+    assert motu_meters.peaks == [1, 2]
     assert [r.levelno for r in caplog.records if r.name == "supervisors"] == [
         logging.WARNING,
         logging.INFO,

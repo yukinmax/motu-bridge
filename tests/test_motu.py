@@ -213,7 +213,7 @@ async def test_http_client_request_waits_between_retries_and_logs_only_at_debug(
         pytest.param(
             "meters",
             {f"{METER_PATH}/0": [1, 2]},
-            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/peaks": [1, 2]},
+            {f"{METER_PATH}/0": [1, 2]},
             id="meters",
         ),
     ],
@@ -248,7 +248,7 @@ async def test_fake_motu_server_refresh_returns_the_stored_data(
             "meters",
             {f"{METER_PATH}/0": [0, 0]},
             {f"{METER_PATH}/0": [1, 2]},
-            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/peaks": [1, 2]},
+            {f"{METER_PATH}/0": [1, 2]},
             id="meters",
         ),
     ],
@@ -499,10 +499,13 @@ async def test_datastore_refresh_failure_raises_and_keeps_the_etag(datastore, ht
 def test_meters_peaks_and_previous_levels(meters):
     """Peaks are each channel's maximum over the level slots. current_index
     follows the slot in the latest diff; previous_levels is the slot before it."""
+    meters._update_peaks()
+    assert meters.peaks is None
     meters.data = {f"{METER_PATH}/0": [1, 9, 0], f"{METER_PATH}/1": [5, 2, 0]}
-    assert meters._update_peaks() == {f"{METER_PATH}/peaks": [5, 9, 0]}
+    meters._update_peaks()
+    assert meters.peaks == [5, 9, 0]
     assert meters.previous_levels is None
-    meters._set_current_index({f"{METER_PATH}/peaks": [], f"{METER_PATH}/1": [5, 2, 0]})
+    meters._set_current_index({f"{METER_PATH}/1": [5, 2, 0]})
     assert meters.current_index == 1
     assert meters.previous_levels == [1, 9, 0]
 
@@ -514,23 +517,24 @@ def test_meters_previous_levels_wrap(meters):
 
 
 @pytest.mark.parametrize(
-    ("data", "idle"),
+    ("peaks", "idle"),
     [
-        pytest.param({}, False, id="no-peaks"),
-        pytest.param({f"{METER_PATH}/peaks": []}, False, id="empty"),
-        pytest.param({f"{METER_PATH}/peaks": [0, 0]}, True, id="silent"),
-        pytest.param({f"{METER_PATH}/peaks": [0, 3]}, False, id="signal"),
+        pytest.param(None, False, id="no-peaks"),
+        pytest.param([], False, id="empty"),
+        pytest.param([0, 0], True, id="silent"),
+        pytest.param([0, 3], False, id="signal"),
     ],
 )
-def test_meters_idle(meters, data, idle):
-    meters.data = data
+def test_meters_idle(meters, peaks, idle):
+    meters.peaks = peaks
     assert meters.idle is idle
 
 
-async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
+async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
     meters, http, recorder
 ):
-    """The first refresh seeds the meters, with their peaks, without notifying."""
+    """The first refresh seeds the meters and computes their peaks, without
+    notifying."""
     http.responses = [
         _ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}),
         _ok({f"{METER_PATH}/1": [3, 5]}, "2"),
@@ -538,8 +542,8 @@ async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
     assert await meters.refresh() == {
         f"{METER_PATH}/0": [1, 2],
         f"{METER_PATH}/1": [3, 0],
-        f"{METER_PATH}/peaks": [3, 2],
     }
+    assert meters.peaks == [3, 2]
     assert meters.current_index == 0
     assert http.requests[0]["params"] == {
         "meters": METER_PATH,
@@ -547,7 +551,8 @@ async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
     }
     assert recorder.changes == []
     diff = await meters.refresh()
-    assert diff == {f"{METER_PATH}/1": [3, 5], f"{METER_PATH}/peaks": [3, 5]}
+    assert diff == {f"{METER_PATH}/1": [3, 5]}
+    assert meters.peaks == [3, 5]
     assert meters.current_index == 1
     assert recorder.changes == [(diff, "meters", None)]
 
@@ -560,20 +565,12 @@ async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
             {
                 f"{METER_PATH}/0": [1, 2],
                 f"{METER_PATH}/1": [3, 0],
-                f"{METER_PATH}/peaks": [3, 2],
             },
             {
                 f"{METER_PATH}/0": [0, 0],
                 f"{METER_PATH}/1": [0, 0],
-                f"{METER_PATH}/peaks": [0, 0],
             },
-            [
-                (
-                    {f"{METER_PATH}/1": [0, 0], f"{METER_PATH}/peaks": [0, 0]},
-                    "meters",
-                    None,
-                )
-            ],
+            [({f"{METER_PATH}/1": [0, 0]}, "meters", None)],
             id="levels",
         ),
     ],
@@ -581,11 +578,13 @@ async def test_meters_refresh_adds_peaks_and_notifies_after_the_first(
 async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
     meters, recorder, data, zeroed, changes
 ):
-    """The change is the current slot and the peaks, as a refresh passes them."""
+    """The change is the current slot, as a refresh passes it."""
     meters.data = dict(data)
+    meters._update_peaks()
     meters.current_index = 1 if data else None
     await meters.handle_outage()
     assert meters.data == zeroed
+    assert meters.peaks == ([0, 0] if data else None)
     assert recorder.changes == changes
 
 
@@ -599,7 +598,8 @@ async def test_meters_refresh_after_an_outage_restores_the_levels(
     await meters.refresh()
     await meters.handle_outage()
     diff = await meters.refresh()
-    assert diff == {**levels, f"{METER_PATH}/peaks": [3, 2]}
+    assert diff == levels
     assert meters.data == diff
+    assert meters.peaks == [3, 2]
     assert recorder.changes[-1] == (diff, "meters", None)
     assert [r["etag"] for r in http.requests] == [None, None]
