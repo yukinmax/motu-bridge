@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.0](https://github.com/yukinmax/motu-bridge/compare/v0.11.3...v0.12.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* the API listens on localhost by default outside Docker; set MOTU_BRIDGE_API_HOST to listen on other interfaces.
+* /metrics no longer has the aioprometheus counters; it has http_requests_total instead.
+
+### Bug Fixes
+
+* Default the API host to localhost ([#104](https://github.com/yukinmax/motu-bridge/issues/104)) ([c8cbc4b](https://github.com/yukinmax/motu-bridge/commit/c8cbc4bae5ce1641c1b8ba30550fb3754a912c40))
+* Log a missing meter path once ([#100](https://github.com/yukinmax/motu-bridge/issues/100)) ([297df00](https://github.com/yukinmax/motu-bridge/commit/297df0009b753e07cb556462068da361b7115aa1))
+* Replace aioprometheus with prometheus_client ([#103](https://github.com/yukinmax/motu-bridge/issues/103)) ([73752d5](https://github.com/yukinmax/motu-bridge/commit/73752d5e2ba9d3005ac921e7bcb9d05e118886d5))
+
 ## [0.11.3](https://github.com/yukinmax/motu-bridge/compare/v0.11.2...v0.11.3) (2026-12-16)
 
 
