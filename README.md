@@ -131,7 +131,7 @@ Conventions used by the settings:
 | `MOTU_BRIDGE_MOTU_PORT` | `motu_port` | `80` | MOTU interface HTTP port |
 | `MOTU_BRIDGE_PANEL_HOST` | `panel_host` | `waveboard` | SKAARHOJ panel host name or IP address |
 | `MOTU_BRIDGE_PANEL_PORT` | `panel_port` | `9923` | Panel TCP port |
-| `MOTU_BRIDGE_API_HOST` | `api_host` | `0.0.0.0` | Address the REST API listens on |
+| `MOTU_BRIDGE_API_HOST` | `api_host` | `127.0.0.1` | Address the REST API listens on |
 | `MOTU_BRIDGE_API_PORT` | `api_port` | `5000` | Port the REST API listens on |
 | `MOTU_BRIDGE_LOG_LEVEL` | `log_level` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO` or `DEBUG` (case-insensitive) |
 
@@ -199,6 +199,8 @@ docker run --rm -p 5000:5000 \
 
 The container runs Hypercorn as `python -m hypercorn api:app --config file:hypercorn_config.py` under a non-root user (UID 8888) and exposes port 5000, the default `MOTU_BRIDGE_API_PORT`. If you change the API port, publish that port instead. The MOTU interface and the panel must be reachable from the container.
 
+The image sets `MOTU_BRIDGE_API_HOST=0.0.0.0`, so the API listens on all interfaces inside the container and can be reached through a published port. To limit exposure, publish the port on one host address, for example `-p 192.168.1.10:5000:5000`. With `network_mode: host`, set `MOTU_BRIDGE_API_HOST` to the LAN address instead. Because it is set in the image, it overrides `api_host` in a config file, so change it with `-e MOTU_BRIDGE_API_HOST=...`.
+
 To use a config file, mount it into the container and point `MOTU_BRIDGE_CONFIG` at it:
 
 ```bash
@@ -231,10 +233,10 @@ cd src
 uv run python -m hypercorn api:app --config file:hypercorn_config.py
 ```
 
-The API listens on `0.0.0.0:5000` unless configured otherwise. For example, to keep it local and use a config file:
+The API listens on `127.0.0.1:5000` unless configured otherwise. For example, to listen on all interfaces and use a config file:
 
 ```bash
-MOTU_BRIDGE_CONFIG=../config.toml MOTU_BRIDGE_API_HOST=127.0.0.1 uv run python -m hypercorn api:app --config file:hypercorn_config.py
+MOTU_BRIDGE_CONFIG=../config.toml MOTU_BRIDGE_API_HOST=0.0.0.0 uv run python -m hypercorn api:app --config file:hypercorn_config.py
 ```
 
 Then open <http://127.0.0.1:5000/>.

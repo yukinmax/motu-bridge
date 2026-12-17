@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     motu_port: Port = 80
     panel_host: str = "waveboard"
     panel_port: Port = 9923
-    api_host: str = "0.0.0.0"  # noqa: S104  # all interfaces, for the container
+    api_host: str = "127.0.0.1"
     api_port: Port = 5000
     log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
 
