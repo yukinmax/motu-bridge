@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 
 import pytest
+from prometheus_client import REGISTRY
 
 import api
 from helpers import (
@@ -72,6 +73,12 @@ def store(store, monkeypatch):
 @pytest.fixture
 def client(store):  # noqa: ARG001
     return api.app.test_client()
+
+
+def _http_requests(method: str, path: str, status: int) -> float:
+    """The http_requests_total count for these labels, 0 if there is none yet."""
+    labels = {"method": method, "path": path, "status": str(status)}
+    return REGISTRY.get_sample_value("http_requests_total", labels) or 0.0
 
 
 def _path(url: str) -> str:
@@ -580,3 +587,45 @@ async def test_errors_method_not_allowed(client, method, url):
 async def test_non_api_routes(client, method, url, status, mimetype):
     response = await client.open(url, method=method)
     assert (response.status_code, response.mimetype) == (status, mimetype)
+
+
+@pytest.mark.parametrize(
+    ("method", "urls", "write_fails", "path", "status", "count"),
+    [
+        pytest.param(
+            "GET",
+            [MUTE_URL, SEND_URL],
+            False,
+            api.MIX_ROUTE,
+            200,
+            2,
+            id="route-template",
+        ),
+        pytest.param("GET", ["/nope"], False, "unmatched", 404, 1, id="not-found"),
+        pytest.param("PUT", [MUTE_URL], True, api.MIX_ROUTE, 500, 1, id="server-error"),
+        pytest.param(
+            "GET",
+            [api.METRICS_ROUTE],
+            False,
+            api.METRICS_ROUTE,
+            200,
+            0,
+            id="metrics-excluded",
+        ),
+    ],
+)
+async def test_http_requests_are_counted(
+    client, monkeypatch, method, urls, write_fails, path, status, count
+):
+    if write_fails:
+
+        async def fail(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(api.motu_ds, "set", fail)
+    body = {"value": True} if method == "PUT" else None
+    before = _http_requests(method, path, status)
+    for url in urls:
+        response = await client.open(url, method=method, json=body)
+        assert response.status_code == status
+    assert _http_requests(method, path, status) - before == count

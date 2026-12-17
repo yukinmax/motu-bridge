@@ -4,9 +4,8 @@ import math
 from collections.abc import Coroutine
 from typing import Any
 
-from aioprometheus import MetricsMiddleware
-from aioprometheus.asgi.quart import metrics
-from quart import Quart, request
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+from quart import Quart, Response, request
 from werkzeug.exceptions import BadRequest, HTTPException
 
 import binding
@@ -18,7 +17,10 @@ import supervisors
 from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_EVENTS, FEED_PANEL_MAP
 from settings import settings
 
+METRICS_ROUTE = "/metrics"
 MIX_ROUTE = "/api/v1/motu/mix/<path:path>"
+# path label of requests that match no route.
+UNMATCHED_PATH = "unmatched"
 # REST API status for each MixerError.
 ERROR_STATUS: dict[type[mixer.MixerError], int] = {
     mixer.NotLoaded: 503,
@@ -28,6 +30,11 @@ ERROR_STATUS: dict[type[mixer.MixerError], int] = {
     mixer.InvalidValue: 400,
     mixer.NotToggleable: 400,
 }
+HTTP_REQUESTS = Counter(
+    "http_requests",
+    "HTTP requests served, by method, route and status.",
+    ["method", "path", "status"],
+)
 
 logging.basicConfig(
     level=settings.log_level,
@@ -103,9 +110,6 @@ skaarhoj_panel.add_change_handler(panel_controller, feeds={FEED_PANEL_MAP})
 motu_ds.add_change_handler(panel_controller, feeds={FEED_DATASTORE})
 motu_ms.add_change_handler(panel_controller, feeds={FEED_METERS})
 
-app.asgi_app = MetricsMiddleware(app.asgi_app)
-app.add_url_rule("/metrics", "metrics", metrics, methods=["GET"])
-
 
 def _log_loop_failure(task: asyncio.Task) -> None:
     if not task.cancelled() and (error := task.exception()) is not None:
@@ -160,6 +164,26 @@ async def shutdown() -> None:
 @app.route("/", methods=["GET"])
 async def home() -> str:
     return "<h1>MOTU API</h1>"
+
+
+@app.route(METRICS_ROUTE, methods=["GET"])
+async def metrics() -> Response:
+    """Return the metrics of the default registry in the text format."""
+    return Response(generate_latest(), content_type=CONTENT_TYPE_LATEST)
+
+
+@app.after_request
+async def count_http_request(response: Response) -> Response:
+    """Count the response, except for /metrics, and return it unchanged."""
+    rule = request.url_rule
+    if rule is not None and rule.rule == METRICS_ROUTE:
+        return response
+    HTTP_REQUESTS.labels(
+        method=request.method,
+        path=UNMATCHED_PATH if rule is None else rule.rule,
+        status=str(response.status_code),
+    ).inc()
+    return response
 
 
 @app.errorhandler(HTTPException)
