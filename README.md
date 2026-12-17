@@ -105,7 +105,7 @@ The application is wired together in `src/api.py`. At startup it opens the share
 - A MOTU AVB interface reachable over HTTP on the local network (the code defaults target a MOTU UltraLite-AVB)
 - A SKAARHOJ panel with the RAW panel interface enabled, reachable over TCP (port 9923 by default)
 - Docker, or Python 3.14+ with [uv](https://docs.astral.sh/uv/)
-- Python dependencies (see `pyproject.toml`): aiohttp, aioprometheus[quart], hypercorn, pydantic, pydantic-settings and quart
+- Python dependencies (see `pyproject.toml`): aiohttp, hypercorn, prometheus-client, pydantic, pydantic-settings and quart
 
 ## Configuration
 
@@ -294,12 +294,7 @@ curl -X PUT http://127.0.0.1:5000/api/v1/motu/mix/chan/0/eq/mid1/gain -H 'Conten
 
 ## Metrics
 
-Prometheus metrics are exposed at `GET /metrics` using the [aioprometheus](https://github.com/claws/aioprometheus) Quart middleware, which tracks HTTP traffic served by the application:
-
-- `requests_total_counter`
-- `responses_total_counter`
-- `status_codes_counter`
-- `exceptions_total_counter`
+Prometheus metrics are exposed at `GET /metrics` by [prometheus_client](https://github.com/prometheus/client_python). `http_requests_total` counts the HTTP requests served, labeled by `method`, `path` and `status`. `path` is the route template, or `unmatched` when no route matches, and requests to `/metrics` itself are not counted. The default Python runtime and process metrics are included as well.
 
 ## Development
 
