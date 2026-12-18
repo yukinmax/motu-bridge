@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/yukinmax/motu-bridge/compare/v0.12.0...v0.12.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* Skip MOTU writes during an outage ([#105](https://github.com/yukinmax/motu-bridge/issues/105)) ([ed4538b](https://github.com/yukinmax/motu-bridge/commit/ed4538b4b69fe6e81d03356d11a4f34f0c10c0eb))
+
 ## [0.12.0](https://github.com/yukinmax/motu-bridge/compare/v0.11.3...v0.12.0) (2026-12-17)
 
 
