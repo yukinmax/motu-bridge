@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/yukinmax/motu-bridge/compare/v0.12.1...v0.12.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* Skip repeated silent meter frames ([#113](https://github.com/yukinmax/motu-bridge/issues/113)) ([09bb3a5](https://github.com/yukinmax/motu-bridge/commit/09bb3a560d62f398b27f97d8b942590f448288e1))
+
 ## [0.12.1](https://github.com/yukinmax/motu-bridge/compare/v0.12.0...v0.12.1) (2026-12-25)
 
 
