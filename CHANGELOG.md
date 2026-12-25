@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.1](https://github.com/yukinmax/motu-bridge/compare/v0.12.0...v0.12.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* Send every new meter frame to the panel ([#112](https://github.com/yukinmax/motu-bridge/issues/112)) ([a2776ff](https://github.com/yukinmax/motu-bridge/commit/a2776fff04a807becceb5c1a4cf70c9775eef54a))
+* Skip MOTU writes during an outage ([#105](https://github.com/yukinmax/motu-bridge/issues/105)) ([ed4538b](https://github.com/yukinmax/motu-bridge/commit/ed4538b4b69fe6e81d03356d11a4f34f0c10c0eb))
+
 ## [0.12.0](https://github.com/yukinmax/motu-bridge/compare/v0.11.3...v0.12.0) (2026-12-17)
 
 
