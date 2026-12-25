@@ -428,8 +428,9 @@ class Meters(_Endpoint):
 
     @override
     def _changes(self, payload: dict, sent_etag: str | None) -> dict:
-        """The response as is: every frame in it is new, even when it equals
-        what its slot held before."""
+        """The response, unless the meters are idle and it holds nothing new."""
+        if self.idle and payload.items() <= self.data.items():
+            return {}
         return payload
 
     @override

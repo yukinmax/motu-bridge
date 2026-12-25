@@ -575,34 +575,56 @@ async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
 
 
 @pytest.mark.parametrize(
-    ("update", "levels", "peaks"),
+    ("seed", "update", "passed", "levels", "peaks"),
     [
-        pytest.param({f"{METER_PATH}/1": [3, 0]}, [3, 0], [3, 2], id="repeated-frame"),
         pytest.param(
+            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]},
+            {f"{METER_PATH}/1": [3, 0]},
+            True,
+            [3, 0],
+            [3, 2],
+            id="repeated-frame",
+        ),
+        pytest.param(
+            {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]},
             {
                 f"{METER_PATH}/{METER_SLOTS - 1}": [0, 1],
                 f"{METER_PATH}/0": [4, 0],
                 f"{METER_PATH}/1": [0, 6],
             },
+            True,
             [0, 6],
             [4, 6],
             id="batch-across-the-wrap",
         ),
+        pytest.param(
+            {f"{METER_PATH}/0": [0, 0], f"{METER_PATH}/1": [0, 0]},
+            {f"{METER_PATH}/0": [0, 0], f"{METER_PATH}/1": [0, 0]},
+            False,
+            [0, 0],
+            [0, 0],
+            id="repeated-silence",
+        ),
+        pytest.param(
+            {f"{METER_PATH}/0": [0, 0], f"{METER_PATH}/1": [0, 0]},
+            {f"{METER_PATH}/0": [4, 0], f"{METER_PATH}/1": [0, 0]},
+            True,
+            [0, 0],
+            [4, 0],
+            id="batch-ending-silent",
+        ),
     ],
 )
-async def test_meters_refresh_passes_on_every_frame(
-    meters, http, recorder, update, levels, peaks
+async def test_meters_refresh_passes_a_frame_unless_idle_and_already_stored(
+    meters, http, recorder, seed, update, passed, levels, peaks
 ):
-    """A frame equal to what its slot held counts as a change, and the last
-    frame of a batch is the newest."""
-    http.responses = [
-        _ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}),
-        _ok(update, "2"),
-    ]
+    """A frame is passed on even when its slot already holds it, unless the
+    meters are idle, and the last frame of a batch is the newest."""
+    http.responses = [_ok(seed), _ok(update, "2")]
     await meters.refresh()
-    assert await meters.refresh() == update
+    assert await meters.refresh() == (update if passed else None)
     assert (meters.levels, meters.peaks) == (levels, peaks)
-    assert recorder.changes == [(update, "meters", None)]
+    assert recorder.changes == ([(update, "meters", None)] if passed else [])
 
 
 async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
