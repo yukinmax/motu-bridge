@@ -392,6 +392,7 @@ class PanelController(ChangeHandler):
         self._meter_scale = meter_scale
         self._meter_multipliers: dict[int, float] = {}
         self._silent_meters: set[int] = set()
+        self._last_levels = None
         self._last_peaks = None
         # The feedback handlers share one signature, so some ignore echo or init
         # (ARG002), until per-kind feedback classes share one interface
@@ -424,7 +425,7 @@ class PanelController(ChangeHandler):
         if feed == FEED_DATASTORE:
             await self._process_data_feedback(data, origin=origin)
         elif feed == FEED_METERS:
-            await self._process_meters_feedback(data)
+            await self._process_meters_feedback()
         elif feed == FEED_PANEL_MAP:
             await self._resend_feedback(data["hwcids"])
         else:
@@ -434,19 +435,16 @@ class PanelController(ChangeHandler):
         """Seed the controls with these ids from the current MOTU snapshots, in
         one write."""
         dd = {}
-        md = {}
+        resend_meters = False
         for path, targets in self._map.items():
             targets = [target for target in targets if target.hwcid in hwcids]
             if not targets:
                 continue
             if any(target.kind == "meter" for target in targets):
-                for i in range(motu.METER_SLOTS):
-                    m_path = f"{path}/{i}"
-                    v = self._ms.get(m_path)
-                    if v is None:
-                        logger.warning("Path %s is not available", m_path)
-                        continue
-                    md[m_path] = v
+                if self._ms.levels is None:
+                    logger.warning("Path %s is not available", path)
+                else:
+                    resend_meters = True
                 continue
             v = self._ds.get(path)
             if v is None:
@@ -455,13 +453,14 @@ class PanelController(ChangeHandler):
             dd[path] = v
         logger.debug("Init datastore feedback %s", dd)
         messages = self._data_feedback(dd, init=True, hwcids=hwcids)
-        logger.debug("Init meters feedback %s", md)
         # Force the appeared meters to be sent even if unchanged. With no meter
-        # data to re-send, keep the last peaks so the next live update skips
-        # unchanged meters.
-        if md:
+        # to re-send, keep the last levels and peaks so the next live update
+        # skips unchanged meters.
+        if resend_meters:
+            logger.debug("Init meters feedback %s", self._ms.levels)
+            self._last_levels = None
             self._last_peaks = None
-        messages += await self._meter_feedback(md, hwcids=hwcids)
+            messages += await self._meter_feedback(hwcids=hwcids)
         sent_hwcids = {hwcid for message in messages for hwcid in message["HWCIDs"]}
         if sent_hwcids:
             logger.info("Sending the panel feedback for %s", sorted(sent_hwcids))
@@ -633,15 +632,6 @@ class PanelController(ChangeHandler):
         """Meter sample (0 to METER_SCALE) → panel raw."""
         return int(self._meter_scale.from_gain(value * multiplier / motu.METER_SCALE))
 
-    @staticmethod
-    def _level_samples(data: dict) -> list | None:
-        """Return the level samples from a meters diff, or None."""
-        level_samples = None
-        for key, samples in data.items():
-            if key.startswith("mix/level"):
-                level_samples = samples
-        return level_samples
-
     def _get_meter_multiplier(self, target: FeedbackTarget) -> float:
         try:
             return self._meter_multipliers[target.hwcid]
@@ -693,8 +683,8 @@ class PanelController(ChangeHandler):
                 )
         return bundle
 
-    async def _process_meters_feedback(self, d: dict) -> None:
-        await self._send(self._live_feedback(await self._meter_feedback(d)))
+    async def _process_meters_feedback(self) -> None:
+        await self._send(self._live_feedback(await self._meter_feedback()))
 
     def _live_feedback(self, messages: list[dict]) -> list[dict]:
         """The live messages for the controls the panel has reported available.
@@ -709,11 +699,14 @@ class PanelController(ChangeHandler):
         ]
 
     async def _meter_feedback(
-        self, d: dict, *, hwcids: Collection[int] | None = None
+        self, *, hwcids: Collection[int] | None = None
     ) -> list[dict]:
-        """The panel messages for a meters diff, for the meters in hwcids or for
-        all of them."""
+        """The panel messages for the newest meter levels, for the meters in
+        hwcids or for all of them."""
         # TODO: Only send audio_meter during feedback init
+        level_samples = self._ms.levels
+        if level_samples is None:
+            return []
         # Silence is still sent, so that the meters drop to empty, but it does
         # not wake the panel.
         has_signal = not self._ms.idle
@@ -726,14 +719,9 @@ class PanelController(ChangeHandler):
         if hwcids is not None:
             displays = tuple(target for target in displays if target.hwcid in hwcids)
 
-        level_samples = self._level_samples(d)
-        if level_samples is None:
-            return []
         peak_samples = self._ms.peaks
-        prev_levels = self._ms.previous_levels
+        prev_levels = self._last_levels
         prev_peaks = self._last_peaks
-        if has_signal:
-            await self._panel.wakeup()
         messages = []
         for target in displays:
             audio_meter = target.audio_meter
@@ -774,6 +762,11 @@ class PanelController(ChangeHandler):
                     **audio_meter,
                 )
             )
+        self._last_levels = level_samples
         if peak_samples is not None:
             self._last_peaks = peak_samples
+        # Awaited only once the last levels and peaks are set, so that a
+        # concurrent call compares with this frame.
+        if has_signal:
+            await self._panel.wakeup()
         return messages
