@@ -1,5 +1,6 @@
 """Panel tapers, binding maps and the panel ↔ MOTU controllers."""
 
+import asyncio
 import json
 import logging
 import math
@@ -11,9 +12,11 @@ import motu
 from feeds import FEED_DATASTORE, FEED_METERS, FEED_PANEL_MAP
 from helpers import (
     METER_PATH,
+    METER_SLOTS,
     MUTE_PATH,
     RAW_PANEL_MODEL_LINE,
     SEND_PATH,
+    WAIT_TIMEOUT,
     handle_raw_panel_lines,
     handle_raw_panel_lines_one_per_turn,
     handle_raw_panel_map_until_reported,
@@ -55,7 +58,7 @@ PLUS_12_DB = 3.981072  # 10 ** (12 / 20)
 
 # Every slot holds a full-scale sample on channel 0.
 FULL_SCALE_METERS_DATA = {
-    f"{METER_PATH}/{slot}": [motu.METER_SCALE] for slot in range(motu.METER_SLOTS)
+    f"{METER_PATH}/{slot}": [motu.METER_SCALE] for slot in range(METER_SLOTS)
 }
 
 FEEDBACK = {
@@ -190,8 +193,9 @@ def _panel_controller(
     meters = motu.Meters(
         http, host="motu", port=80, refresh_timeout=None, idle_interval=0
     )
-    meters.data = dict(meters_data or {})
-    meters._update_peaks()
+    if meters_data:
+        meters.data = dict(meters_data)
+        meters._on_data_updated(meters.data)
     return binding.PanelController(
         binding.FeedbackMap.from_raw(feedback),
         panel=panel,
@@ -200,6 +204,13 @@ def _panel_controller(
         fader_scale=binding.FADER_TAPER_SCALE,
         meter_scale=binding.METER_TAPER_SCALE,
     )
+
+
+async def _update_meters(controller: binding.PanelController, change: dict) -> None:
+    """Store a meters change and pass it to the controller, as a refresh does."""
+    controller._ms.data.update(change)
+    controller._ms._on_data_updated(change)
+    await controller.on_change(change, feed=FEED_METERS)
 
 
 @pytest.fixture
@@ -592,6 +603,7 @@ async def test_a_missing_meter_path_warns_once(store, ready_panel, http, caplog)
         panel=ready_panel,
         datastore=store,
         http=http,
+        meters_data={f"{METER_PATH}/0": [motu.METER_SCALE]},
     )
     with caplog.at_level(logging.WARNING, logger="binding"):
         for _ in range(2):
@@ -729,8 +741,9 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     meter_resent,
 ):
     """Re-sending the feedback of controls that include no meter keeps the last
-    peaks, so the next live meter update with the same samples sends nothing.
-    Re-sending a meter forces it out even though its samples are unchanged."""
+    levels and peaks, so the next live meter update with the same samples sends
+    nothing. Re-sending a meter forces it out even though its samples are
+    unchanged."""
     await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
     controller = _panel_controller(
         {
@@ -740,15 +753,10 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
         panel=ready_panel,
         datastore=store,
         http=http,
-        # Slot 0 is the previous slot of slot 1, and both hold the same sample.
-        meters_data={
-            f"{METER_PATH}/0": [motu.METER_SCALE],
-            f"{METER_PATH}/1": [motu.METER_SCALE],
-        },
+        meters_data={f"{METER_PATH}/0": [motu.METER_SCALE]},
     )
-    controller._ms.current_index = 1
     live_update = {f"{METER_PATH}/1": [motu.METER_SCALE]}
-    await controller.on_change(live_update, feed=FEED_METERS)
+    await _update_meters(controller, live_update)
     assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
 
     ready_panel.sent.clear()
@@ -756,8 +764,105 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     assert _meter_hwcids(ready_panel.sent) == ([METER_HWC] if meter_resent else [])
 
     ready_panel.sent.clear()
-    await controller.on_change(live_update, feed=FEED_METERS)
+    await _update_meters(controller, live_update)
     assert _meter_hwcids(ready_panel.sent) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "sent"),
+    [
+        pytest.param({f"{METER_PATH}/2": [0]}, [], id="unchanged"),
+        pytest.param({f"{METER_PATH}/2": [100]}, [METER_HWC], id="level"),
+        pytest.param(
+            {f"{METER_PATH}/2": [motu.METER_SCALE], f"{METER_PATH}/3": [0]},
+            [METER_HWC],
+            id="peak-in-a-batch",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_live_meter_update_sends_a_changed_level_or_peak(
+    store, ready_panel, http, change, sent
+):
+    """The meter shows a silent level with a peak of 500 before the change."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    controller = _panel_controller(
+        {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+        meters_data={f"{METER_PATH}/0": [500]},
+    )
+    await _update_meters(controller, {f"{METER_PATH}/1": [0]})
+    ready_panel.sent.clear()
+    await _update_meters(controller, change)
+    assert _meter_hwcids(ready_panel.sent) == sent
+
+
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_meter_resend_held_in_the_wakeup_keeps_the_newer_levels(
+    store, ready_panel, http, monkeypatch
+):
+    """A live update passes while the resend of one meter waits in wakeup(), so
+    the next update is compared with the newer levels, not with the re-sent
+    ones."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC, OTHER_METER_HWC])
+    controller = _panel_controller(
+        {
+            METER_PATH: {
+                "display1": _mono_meter_display(METER_HWC),
+                "display2": _mono_meter_display(OTHER_METER_HWC),
+            }
+        },
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+        meters_data={f"{METER_PATH}/0": [motu.METER_SCALE], f"{METER_PATH}/1": [0]},
+    )
+    resend_waits = asyncio.Event()
+    finish_resend = asyncio.Event()
+
+    async def wakeup():
+        if not resend_waits.is_set():
+            resend_waits.set()
+            await finish_resend.wait()
+
+    monkeypatch.setattr(ready_panel, "wakeup", wakeup)
+    async with asyncio.timeout(WAIT_TIMEOUT), asyncio.TaskGroup() as tasks:
+        tasks.create_task(
+            controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
+        )
+        await resend_waits.wait()
+        await _update_meters(controller, {f"{METER_PATH}/2": [500]})
+        finish_resend.set()
+    ready_panel.sent.clear()
+    await _update_meters(controller, {f"{METER_PATH}/3": [0]})
+    assert OTHER_METER_HWC in _meter_hwcids(ready_panel.sent)
+
+
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_meter_resend_is_seeded_from_the_newest_levels(
+    store, ready_panel, http
+):
+    """The newest frame is silent, while slot 14 still holds a full-scale
+    sample from an earlier lap."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    controller = _panel_controller(
+        {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+        meters_data={
+            f"{METER_PATH}/{METER_SLOTS - 1}": [motu.METER_SCALE],
+            f"{METER_PATH}/0": [0],
+        },
+    )
+    ready_panel.sent.clear()
+    await controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
+    assert ready_panel.sent == [
+        ready_panel.cmd_wakeup(),
+        ready_panel.hwc_meter(METER_HWC, mono=True, peak1=METER_UNITY),
+    ]
 
 
 @pytest.mark.parametrize(

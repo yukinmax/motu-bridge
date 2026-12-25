@@ -17,10 +17,8 @@ from feeds import FEED_DATASTORE, FEED_METERS, ChangeHandler, ChangeHandlers
 
 logger = logging.getLogger(__name__)
 
-# Meter samples are kept in a ring buffer of this many slots, and
-# current_index points at the newest one. A sample runs from 0 to METER_SCALE,
-# which corresponds to linear gain 0 to 1.
-METER_SLOTS = 15
+# A meter sample runs from 0 to METER_SCALE, which corresponds to linear gain
+# 0 to 1.
 METER_SCALE = 1000
 
 # The MOTU keeps datastore numbers as float32 and serves them rounded to this
@@ -199,9 +197,6 @@ class HTTPClient:
 class _Endpoint:
     """A MOTU HTTP endpoint, long-polled with ETags; keeps a local copy of its data."""
 
-    # Whether every response holds the full state, not only the changes.
-    _sends_full_state: bool = False
-
     def __init__(
         self,
         http: HTTPClient,
@@ -245,10 +240,7 @@ class _Endpoint:
         them to the change handlers. Returns them, or None when nothing
         changed. Raises MotuRequestError when the request fails.
 
-        A response that holds the full state is diffed against the local copy,
-        so only what differs from it counts as changed: either the endpoint
-        always sends its full state, or the request had no ETag. A response to
-        a request with an ETag otherwise holds the changes already.
+        _changes() decides which parts of a response count as changes.
 
         The first refresh that stores data is not passed to the change
         handlers: there is nothing to compare it with, and the panel seeds
@@ -272,10 +264,7 @@ class _Endpoint:
             return None
 
         payload = response.json() or {}
-        if self._sends_full_state or sent_etag is None:
-            data_diff = dict_diff(self.data, payload)
-        else:
-            data_diff = payload
+        data_diff = self._changes(payload, sent_etag)
 
         etag = response.etag
         if etag:
@@ -304,6 +293,14 @@ class _Endpoint:
         self._in_outage = True
         self.etag = None
 
+    def _changes(self, payload: dict, sent_etag: str | None) -> dict:
+        """The changes in a response. A response to a request without an ETag
+        holds the full state, so only what differs from the local copy counts
+        as changed."""
+        if sent_etag is None:
+            return dict_diff(self.data, payload)
+        return payload
+
     def _on_data_updated(self, data_diff: dict) -> None:
         """Called with data_diff after it is stored in the local copy."""
 
@@ -317,8 +314,8 @@ class _Endpoint:
         try:
             while True:
                 started = time.perf_counter()
-                diff = await self.refresh()
-                interval = 0.0 if (diff or not self.idle) else self.idle_interval
+                await self.refresh()
+                interval = self.idle_interval if self.idle else 0.0
                 wait = max(0, interval - (time.perf_counter() - started))
                 await asyncio.sleep(wait)
         finally:
@@ -394,8 +391,6 @@ class DataStore(_Endpoint):
 
 
 class Meters(_Endpoint):
-    _sends_full_state = True
-
     def __init__(
         self,
         http: HTTPClient,
@@ -416,15 +411,9 @@ class Meters(_Endpoint):
         self.feed = FEED_METERS
         self.refresh_params = {"meters": "mix/level"}
         self.client_id = generate_client_id()
-        self.current_index: int | None = None
         self.peaks: list[int] | None = None
-
-    @property
-    def previous_levels(self) -> list | None:
-        """Previous meter samples, or None when everything should be sent."""
-        if self.current_index is None:
-            return None
-        return self.get(f"mix/level/{(self.current_index - 1) % METER_SLOTS}")
+        # The newest level samples.
+        self.levels: list[int] | None = None
 
     @property
     def idle(self) -> bool:
@@ -434,42 +423,32 @@ class Meters(_Endpoint):
         return not any(self.peaks)
 
     def _update_peaks(self) -> None:
-        """Set peaks to each channel's maximum across the level slots, or to
-        None when there are none."""
-        self.peaks = (
-            [max(values) for values in zip(*self.data.values(), strict=True)]
-            if self.data
-            else None
-        )
+        """Set peaks to each channel's maximum across the level slots."""
+        self.peaks = [max(values) for values in zip(*self.data.values(), strict=True)]
 
-    def _set_current_index(self, data: dict) -> None:
-        for key in data:
-            if not key.startswith("mix/level/"):
-                continue
-            try:
-                self.current_index = int(key.rsplit("/", 1)[-1])
-            except ValueError:
-                continue
-            return
+    @override
+    def _changes(self, payload: dict, sent_etag: str | None) -> dict:
+        """The response as is: every frame in it is new, even when it equals
+        what its slot held before."""
+        return payload
 
     @override
     async def handle_outage(self) -> None:
-        """Also zero every level slot and pass the current sample to the
-        change handlers, so that the meters read empty instead of freezing on
-        the last level. The next refresh sends the full state, which is diffed
-        against the zeros, so it restores the levels."""
+        """Also zero every level slot and pass the zeroed slots to the change
+        handlers, so that the meters read empty instead of freezing on the
+        last level. The next refresh sends the full state, which restores the
+        levels."""
         await super().handle_outage()
         if not self.data:
             return
-        for path, samples in self.data.items():
-            self.data[path] = [0] * len(samples)
-        self._update_peaks()
-        current = f"mix/level/{self.current_index}"
-        await self._change_handlers.on_change(
-            {current: self.data[current]}, feed=self.feed
-        )
+        # Every slot is zero, so which one counts as the newest does not matter.
+        changes = {path: [0] * len(samples) for path, samples in self.data.items()}
+        self.data.update(changes)
+        self._on_data_updated(changes)
+        await self._change_handlers.on_change(changes, feed=self.feed)
 
     @override
     def _on_data_updated(self, data_diff: dict) -> None:
-        self._set_current_index(data_diff)
+        # The MOTU lists the newest slot last.
+        self.levels = next(reversed(data_diff.values()))
         self._update_peaks()

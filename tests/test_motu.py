@@ -10,7 +10,14 @@ import pytest
 
 import motu
 from fakes import RecordingHandler
-from helpers import EQ_GAIN_PATH, METER_PATH, MUTE_PATH, WAIT_TIMEOUT, wait_forever
+from helpers import (
+    EQ_GAIN_PATH,
+    METER_PATH,
+    METER_SLOTS,
+    MUTE_PATH,
+    WAIT_TIMEOUT,
+    wait_forever,
+)
 
 NOT_MODIFIED = motu._HttpResult(304, "Not Modified")
 
@@ -38,6 +45,10 @@ async def _refresh_meters(meters, http) -> None:
     ]
     await meters.refresh()
     await meters.refresh()
+
+
+class _StopPollError(Exception):
+    """Ends a poll after its first wait."""
 
 
 @pytest.fixture
@@ -307,6 +318,32 @@ async def test_poll_ends_only_with_an_exception(
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
+@pytest.mark.parametrize(
+    ("samples", "wait"),
+    [
+        pytest.param([0, 0], 60, id="idle"),
+        pytest.param([0, 3], 0, id="signal"),
+    ],
+)
+async def test_meters_poll_waits_the_idle_interval_only_while_idle(
+    meters, http, monkeypatch, samples, wait
+):
+    """A refresh that brings changes still waits idle_interval while the
+    meters are idle."""
+    meters.idle_interval = 60
+    http.responses = [_ok({f"{METER_PATH}/0": samples})]
+    slept = []
+
+    async def sleep(delay):
+        slept.append(delay)
+        raise _StopPollError
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(_StopPollError):
+        await meters.poll()
+    assert slept == [pytest.approx(wait, abs=5)]
+
+
 # ---------------------------------------------------------------------------
 # Change handlers
 # ---------------------------------------------------------------------------
@@ -496,26 +533,6 @@ async def test_datastore_refresh_failure_raises_and_keeps_the_etag(datastore, ht
 # ---------------------------------------------------------------------------
 
 
-def test_meters_peaks_and_previous_levels(meters):
-    """Peaks are each channel's maximum over the level slots. current_index
-    follows the slot in the latest diff; previous_levels is the slot before it."""
-    meters._update_peaks()
-    assert meters.peaks is None
-    meters.data = {f"{METER_PATH}/0": [1, 9, 0], f"{METER_PATH}/1": [5, 2, 0]}
-    meters._update_peaks()
-    assert meters.peaks == [5, 9, 0]
-    assert meters.previous_levels is None
-    meters._set_current_index({f"{METER_PATH}/1": [5, 2, 0]})
-    assert meters.current_index == 1
-    assert meters.previous_levels == [1, 9, 0]
-
-
-def test_meters_previous_levels_wrap(meters):
-    meters.data = {f"{METER_PATH}/{motu.METER_SLOTS - 1}": [7]}
-    meters.current_index = 0
-    assert meters.previous_levels == [7]
-
-
 @pytest.mark.parametrize(
     ("peaks", "idle"),
     [
@@ -544,7 +561,7 @@ async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
         f"{METER_PATH}/1": [3, 0],
     }
     assert meters.peaks == [3, 2]
-    assert meters.current_index == 0
+    assert meters.levels == [3, 0]
     assert http.requests[0]["params"] == {
         "meters": METER_PATH,
         "client": meters.client_id,
@@ -553,53 +570,73 @@ async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
     diff = await meters.refresh()
     assert diff == {f"{METER_PATH}/1": [3, 5]}
     assert meters.peaks == [3, 5]
-    assert meters.current_index == 1
+    assert meters.levels == [3, 5]
     assert recorder.changes == [(diff, "meters", None)]
 
 
 @pytest.mark.parametrize(
-    ("data", "zeroed", "changes"),
+    ("update", "levels", "peaks"),
     [
-        pytest.param({}, {}, [], id="no-data"),
+        pytest.param({f"{METER_PATH}/1": [3, 0]}, [3, 0], [3, 2], id="repeated-frame"),
         pytest.param(
             {
-                f"{METER_PATH}/0": [1, 2],
-                f"{METER_PATH}/1": [3, 0],
+                f"{METER_PATH}/{METER_SLOTS - 1}": [0, 1],
+                f"{METER_PATH}/0": [4, 0],
+                f"{METER_PATH}/1": [0, 6],
             },
-            {
-                f"{METER_PATH}/0": [0, 0],
-                f"{METER_PATH}/1": [0, 0],
-            },
-            [({f"{METER_PATH}/1": [0, 0]}, "meters", None)],
-            id="levels",
+            [0, 6],
+            [4, 6],
+            id="batch-across-the-wrap",
         ),
     ],
 )
-async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
-    meters, recorder, data, zeroed, changes
+async def test_meters_refresh_passes_on_every_frame(
+    meters, http, recorder, update, levels, peaks
 ):
-    """The change is the current slot, as a refresh passes it."""
-    meters.data = dict(data)
-    meters._update_peaks()
-    meters.current_index = 1 if data else None
+    """A frame equal to what its slot held counts as a change, and the last
+    frame of a batch is the newest."""
+    http.responses = [
+        _ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}),
+        _ok(update, "2"),
+    ]
+    await meters.refresh()
+    assert await meters.refresh() == update
+    assert (meters.levels, meters.peaks) == (levels, peaks)
+    assert recorder.changes == [(update, "meters", None)]
+
+
+async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
+    meters, http, recorder
+):
+    """The change is every zeroed slot, and levels become the zeros."""
+    http.responses = [_ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]})]
+    await meters.refresh()
     await meters.handle_outage()
+    zeroed = {f"{METER_PATH}/0": [0, 0], f"{METER_PATH}/1": [0, 0]}
     assert meters.data == zeroed
-    assert meters.peaks == ([0, 0] if data else None)
-    assert recorder.changes == changes
+    assert (meters.levels, meters.peaks) == ([0, 0], [0, 0])
+    assert recorder.changes == [(zeroed, "meters", None)]
+
+
+async def test_meters_handle_outage_before_any_data_does_not_notify(meters, recorder):
+    await meters.handle_outage()
+    assert (meters.data, meters.levels, meters.peaks) == ({}, None, None)
+    assert recorder.changes == []
 
 
 async def test_meters_refresh_after_an_outage_restores_the_levels(
     meters, http, recorder
 ):
-    """The full state is diffed against the zeros, so it brings the levels
-    back."""
-    levels = {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}
+    """The full state is passed on as is, so it brings the levels back even
+    when the newest slot is silent, as the zeros are."""
+    levels = {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [0, 0]}
     http.responses = [_ok(levels), _ok(levels, "5")]
     await meters.refresh()
     await meters.handle_outage()
     diff = await meters.refresh()
     assert diff == levels
     assert meters.data == diff
-    assert meters.peaks == [3, 2]
+    assert meters.peaks == [1, 2]
+    assert meters.levels == [0, 0]
     assert recorder.changes[-1] == (diff, "meters", None)
     assert [r["etag"] for r in http.requests] == [None, None]

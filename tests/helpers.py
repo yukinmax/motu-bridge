@@ -14,6 +14,8 @@ FORMAT_PATH = "mix/chan/0/config/format"
 CHAN1_MUTE_PATH = "mix/chan/1/matrix/mute"
 UNKNOWN_MUTE_PATH = "mix/chan/48/matrix/mute"
 METER_PATH = "mix/level"
+# The MOTU keeps the meter levels in a ring buffer of this many slots.
+METER_SLOTS = 15
 ERR_SCALES = "'scale' must be one of: linear, db, fader"
 INIT_COMMANDS = 8  # what RawPanel.initialize() sends on connect
 # Seconds a test or fake waits for the code under test to finish.
