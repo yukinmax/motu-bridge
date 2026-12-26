@@ -458,7 +458,7 @@ class PanelController(ChangeHandler):
             logger.debug("Init meters feedback %s", self._ms.levels)
             for hwcid in hwcids:
                 self._last_meter_bundles.pop(hwcid, None)
-            messages += await self._meter_feedback(hwcids=hwcids)
+            messages += self._meter_feedback(hwcids=hwcids)
         sent_hwcids = {hwcid for message in messages for hwcid in message["HWCIDs"]}
         if sent_hwcids:
             logger.info("Sending the panel feedback for %s", sorted(sent_hwcids))
@@ -660,7 +660,14 @@ class PanelController(ChangeHandler):
         return tuple(bundle)
 
     async def _process_meters_feedback(self) -> None:
-        await self._send(self._live_feedback(await self._meter_feedback()))
+        # Silence is still sent, so that the meters drop to empty, but it does
+        # not wake the panel.
+        if self._meter_targets and not self._ms.idle:
+            self._panel.last_activity = time.perf_counter()
+            # Awaited before the messages are built, so that they hold the state
+            # at the time they are written.
+            await self._panel.wakeup()
+        await self._send(self._live_feedback(self._meter_feedback()))
 
     def _live_feedback(self, messages: list[dict]) -> list[dict]:
         """The live messages for the controls the panel has reported available.
@@ -674,20 +681,13 @@ class PanelController(ChangeHandler):
             if reported_available.issuperset(message["HWCIDs"])
         ]
 
-    async def _meter_feedback(
-        self, *, hwcids: Collection[int] | None = None
-    ) -> list[dict]:
+    def _meter_feedback(self, *, hwcids: Collection[int] | None = None) -> list[dict]:
         """The panel messages for the newest meter levels, for the meters in
         hwcids or for all of them."""
         # TODO: Only send audio_meter during feedback init
         level_samples = self._ms.levels
         if level_samples is None:
             return []
-        # Silence is still sent, so that the meters drop to empty, but it does
-        # not wake the panel.
-        has_signal = not self._ms.idle
-        if has_signal:
-            self._panel.last_activity = time.perf_counter()
         displays = self._meter_targets
         if not displays:
             logger.warning("path mix/level is not mapped")
@@ -720,8 +720,4 @@ class PanelController(ChangeHandler):
                     **audio_meter,
                 )
             )
-        # Awaited only once the last bundles are stored, so that a concurrent
-        # call compares with this frame.
-        if has_signal:
-            await self._panel.wakeup()
         return messages
