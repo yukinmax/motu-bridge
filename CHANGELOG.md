@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.3](https://github.com/yukinmax/motu-bridge/compare/v0.12.2...v0.12.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* Re-send a meter when its multiplier changes ([#115](https://github.com/yukinmax/motu-bridge/issues/115)) ([65edf49](https://github.com/yukinmax/motu-bridge/commit/65edf495e2328669c2bbe7a8be02fefa4c6abbaa))
+
 ## [0.12.2](https://github.com/yukinmax/motu-bridge/compare/v0.12.1...v0.12.2) (2026-12-25)
 
 
