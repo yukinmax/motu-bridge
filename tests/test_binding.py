@@ -296,6 +296,17 @@ def _mono_meter_display(hwcid: int) -> dict:
     return {"hwcid": hwcid, "channels": [0], "audio_meter": {"mono": True}}
 
 
+def _post_fader_meter_display(hwcid: int) -> dict:
+    """A mono meter display scaled by the fader on SEND_PATH and the mute on
+    MUTE_PATH."""
+    return {
+        **_mono_meter_display(hwcid),
+        "pre_fader": False,
+        "fader_path": SEND_PATH,
+        "mute_path": MUTE_PATH,
+    }
+
+
 @pytest.mark.parametrize(
     ("initial", "events", "stored", "feedback"),
     [
@@ -586,6 +597,97 @@ async def test_panel_controller_meters(
     ]
 
 
+@pytest.mark.parametrize(
+    ("display", "update", "initial", "steps"),
+    [
+        pytest.param(
+            _post_fader_meter_display(METER_HWC),
+            {f"{METER_PATH}/0": [motu.METER_SCALE]},
+            {MUTE_PATH: 1.0},
+            [
+                ({MUTE_PATH: 0.0}, {"data1": METER_UNITY, "peak1": METER_UNITY}),
+                ({MUTE_PATH: 1.0}, {}),
+            ],
+            id="unmute-and-mute",
+        ),
+        pytest.param(
+            _post_fader_meter_display(METER_HWC),
+            {f"{METER_PATH}/0": [motu.METER_SCALE]},
+            {},
+            [
+                (
+                    {SEND_PATH: 0.5},
+                    {"data1": METER_MINUS_6_DB, "peak1": METER_MINUS_6_DB},
+                )
+            ],
+            id="fader-move",
+        ),
+        pytest.param(
+            {
+                **_post_fader_meter_display(METER_HWC),
+                "channels": [0, 1],
+                "audio_meter": {"mono": False},
+            },
+            {
+                f"{METER_PATH}/0": [0, motu.METER_SCALE],
+                f"{METER_PATH}/1": [0, motu.METER_SCALE // 2],
+            },
+            {MUTE_PATH: 1.0},
+            [({MUTE_PATH: 0.0}, {"data2": METER_MINUS_6_DB, "peak2": METER_UNITY})],
+            id="second-channel-of-a-stereo-meter",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_constant_meter_is_sent_when_its_multiplier_changes(
+    store, ready_panel, http, display, update, initial, steps
+):
+    """The samples stay the same while the fader or the mute changes. Neither path
+    is mapped to a panel control."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    store.data.update(initial)
+    controller = _panel_controller(
+        {METER_PATH: {"display1": display}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+    )
+    await _update_meters(controller, update)
+    for change, meter in steps:
+        ready_panel.sent.clear()
+        store.data.update(change)
+        await controller.on_change(change, feed=FEED_DATASTORE)
+        await _update_meters(controller, update)
+        assert ready_panel.sent == [
+            ready_panel.cmd_wakeup(),
+            ready_panel.hwc_meter(METER_HWC, **display["audio_meter"], **meter),
+        ]
+
+
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_muted_meter_is_sent_once_until_it_reappears(store, ready_panel, http):
+    """A muted meter is sent empty once while its level changes, and once more
+    when it reappears on the panel."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    store.data[MUTE_PATH] = 1.0
+    controller = _panel_controller(
+        {METER_PATH: {"display1": _post_fader_meter_display(METER_HWC)}},
+        panel=ready_panel,
+        datastore=store,
+        http=http,
+    )
+    samples = (500, 1000, motu.METER_SCALE)
+    for sample in samples:
+        await _update_meters(controller, {f"{METER_PATH}/0": [sample]})
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
+
+    ready_panel.sent.clear()
+    await controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
+    for sample in samples:
+        await _update_meters(controller, {f"{METER_PATH}/0": [sample]})
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
+
+
 async def test_a_missing_meter_path_warns_once(store, ready_panel, http, caplog):
     """A post-fader meter whose fader path the datastore lacks logs one
     warning across meter updates."""
@@ -740,15 +842,17 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     appeared,
     meter_resent,
 ):
-    """Re-sending the feedback of controls that include no meter keeps the last
-    levels and peaks, so the next live meter update with the same samples sends
-    nothing. Re-sending a meter forces it out even though its samples are
-    unchanged."""
-    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    """Re-sending a meter forces out only that meter, even though its samples are
+    unchanged. The next live meter update with the same samples sends nothing,
+    whichever controls were re-sent."""
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC, OTHER_METER_HWC])
     controller = _panel_controller(
         {
             **FEEDBACK,
-            METER_PATH: {"display1": _mono_meter_display(METER_HWC)},
+            METER_PATH: {
+                "display1": _mono_meter_display(METER_HWC),
+                "display2": _mono_meter_display(OTHER_METER_HWC),
+            },
         },
         panel=ready_panel,
         datastore=store,
@@ -757,7 +861,7 @@ async def test_a_live_meter_update_after_a_resend_sends_only_changed_meters(
     )
     live_update = {f"{METER_PATH}/1": [motu.METER_SCALE]}
     await _update_meters(controller, live_update)
-    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC, OTHER_METER_HWC]
 
     ready_panel.sent.clear()
     await controller.on_change({"hwcids": appeared}, feed=FEED_PANEL_MAP)
@@ -803,17 +907,12 @@ async def test_a_live_meter_update_sends_a_changed_level_or_peak(
 async def test_a_meter_resend_held_in_the_wakeup_keeps_the_newer_levels(
     store, ready_panel, http, monkeypatch
 ):
-    """A live update passes while the resend of one meter waits in wakeup(), so
+    """A live update passes while the resend of the meter waits in wakeup(), so
     the next update is compared with the newer levels, not with the re-sent
     ones."""
-    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC, OTHER_METER_HWC])
+    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
     controller = _panel_controller(
-        {
-            METER_PATH: {
-                "display1": _mono_meter_display(METER_HWC),
-                "display2": _mono_meter_display(OTHER_METER_HWC),
-            }
-        },
+        {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
         panel=ready_panel,
         datastore=store,
         http=http,
@@ -837,7 +936,7 @@ async def test_a_meter_resend_held_in_the_wakeup_keeps_the_newer_levels(
         finish_resend.set()
     ready_panel.sent.clear()
     await _update_meters(controller, {f"{METER_PATH}/3": [0]})
-    assert OTHER_METER_HWC in _meter_hwcids(ready_panel.sent)
+    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
 
 
 @pytest.mark.usefixtures("short_availability_report_settle_delay")

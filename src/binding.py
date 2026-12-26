@@ -391,9 +391,8 @@ class PanelController(ChangeHandler):
         self._fader_scale = fader_scale
         self._meter_scale = meter_scale
         self._meter_multipliers: dict[int, float] = {}
-        self._silent_meters: set[int] = set()
-        self._last_levels = None
-        self._last_peaks = None
+        # The last bundle built for each meter, by hwcid.
+        self._last_meter_bundles: dict[int, tuple[int | None, ...]] = {}
         # The feedback handlers share one signature, so some ignore echo or init
         # (ARG002), until per-kind feedback classes share one interface
         self._kind_handlers = {
@@ -453,13 +452,12 @@ class PanelController(ChangeHandler):
             dd[path] = v
         logger.debug("Init datastore feedback %s", dd)
         messages = self._data_feedback(dd, init=True, hwcids=hwcids)
-        # Force the appeared meters to be sent even if unchanged. With no meter
-        # to re-send, keep the last levels and peaks so the next live update
-        # skips unchanged meters.
+        # Forget what the appeared meters were last sent, so that they are sent
+        # even if unchanged.
         if resend_meters:
             logger.debug("Init meters feedback %s", self._ms.levels)
-            self._last_levels = None
-            self._last_peaks = None
+            for hwcid in hwcids:
+                self._last_meter_bundles.pop(hwcid, None)
             messages += await self._meter_feedback(hwcids=hwcids)
         sent_hwcids = {hwcid for message in messages for hwcid in message["HWCIDs"]}
         if sent_hwcids:
@@ -576,12 +574,12 @@ class PanelController(ChangeHandler):
         # TODO: Only change display text during feedback init
         messages = []
         for path, value in d.items():
+            if path.rsplit("/", 1)[-1] in ("mute", "fader", "send"):
+                self._update_meter_multiplier_for_path(path)
             mapping = self._map.get(path)
             if mapping is None:
                 logger.debug("path %s is not mapped", path)
                 continue
-            if path.rsplit("/", 1)[-1] in ("mute", "fader", "send"):
-                self._update_meter_multiplier_for_path(path)
             for target in mapping:
                 if hwcids is not None and target.hwcid not in hwcids:
                     continue
@@ -642,35 +640,13 @@ class PanelController(ChangeHandler):
             self._meter_multipliers[target.hwcid] = multiplier
             return multiplier
 
-    def _is_channel_changed(
-        self,
-        ch: int,
-        levels: list | None,
-        prev_levels: list | None,
-        peaks: list | None,
-        prev_peaks: list | None,
-    ) -> bool:
-        """True when the channel level or peak differs.
-
-        No previous value means changed.
-        """
-        if prev_levels is None or self._get_meter_sample(
-            levels, ch
-        ) != self._get_meter_sample(prev_levels, ch):
-            return True
-        if peaks is None or prev_peaks is None:
-            return peaks is not None
-        return self._get_meter_sample(peaks, ch) != self._get_meter_sample(
-            prev_peaks, ch
-        )
-
     def _bundle_meter_samples(
         self,
         level_samples: list | None,
         peak_samples: list | None,
         channels: tuple[int, ...],
         multiplier: float,
-    ) -> list:
+    ) -> tuple[int | None, ...]:
         bundle = []
         for samples in (level_samples, peak_samples):
             for slot in (0, 1):
@@ -681,7 +657,7 @@ class PanelController(ChangeHandler):
                     if sample is None
                     else self._meter_level_to_raw(sample, multiplier=multiplier)
                 )
-        return bundle
+        return tuple(bundle)
 
     async def _process_meters_feedback(self) -> None:
         await self._send(self._live_feedback(await self._meter_feedback()))
@@ -720,38 +696,20 @@ class PanelController(ChangeHandler):
             displays = tuple(target for target in displays if target.hwcid in hwcids)
 
         peak_samples = self._ms.peaks
-        prev_levels = self._last_levels
-        prev_peaks = self._last_peaks
         messages = []
         for target in displays:
             audio_meter = target.audio_meter
             if audio_meter is None:
                 continue
-            channels = target.channels or ()
-            multiplier = self._get_meter_multiplier(target)
-            if multiplier == 0.0 and prev_peaks is not None:
-                if target.hwcid in self._silent_meters:
-                    continue
-                self._silent_meters.add(target.hwcid)
-            else:
-                self._silent_meters.discard(target.hwcid)
-                if prev_levels is not None and not any(
-                    self._is_channel_changed(
-                        ch,
-                        level_samples,
-                        prev_levels,
-                        peak_samples,
-                        prev_peaks,
-                    )
-                    for ch in channels
-                ):
-                    continue
             bundle = self._bundle_meter_samples(
                 level_samples,
                 peak_samples,
-                channels,
-                multiplier,
+                target.channels or (),
+                self._get_meter_multiplier(target),
             )
+            if bundle == self._last_meter_bundles.get(target.hwcid):
+                continue
+            self._last_meter_bundles[target.hwcid] = bundle
             messages.append(
                 self._panel.hwc_meter(
                     target.hwcid,
@@ -762,11 +720,8 @@ class PanelController(ChangeHandler):
                     **audio_meter,
                 )
             )
-        self._last_levels = level_samples
-        if peak_samples is not None:
-            self._last_peaks = peak_samples
-        # Awaited only once the last levels and peaks are set, so that a
-        # concurrent call compares with this frame.
+        # Awaited only once the last bundles are stored, so that a concurrent
+        # call compares with this frame.
         if has_signal:
             await self._panel.wakeup()
         return messages
