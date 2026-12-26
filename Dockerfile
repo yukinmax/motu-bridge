@@ -12,7 +12,9 @@ ENV UV_PROJECT_ENVIRONMENT="/usr/local"
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --frozen --no-install-project --no-dev
+    uv sync --frozen --no-install-project --no-dev \
+    && rm -rf /usr/local/lib/python3.14/site-packages/pip \
+        /usr/local/lib/python3.14/site-packages/pip-*.dist-info
 
 
 # --- Stage 2: Final minimal production image ---
@@ -20,25 +22,20 @@ FROM python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a9
 
 WORKDIR /app
 
-# Use a non-root user for security
-RUN adduser -D -S -u 8888 motu && chown -R motu /app
+# Use a non-root user for security, and remove pip and ensurepip, which the
+# runtime does not use: their vendored libraries are fixable high findings
+RUN adduser -D -S -u 8888 motu && chown -R motu /app \
+    && rm -rf /usr/local/lib/python3.14/site-packages/pip \
+        /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
+        /usr/local/lib/python3.14/ensurepip \
+        /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
 USER motu
 
-# Copy the globally installed packages from the builder stage
+# Copy the installed dependencies from the builder stage
 COPY --from=builder /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.14/site-packages
-COPY --from=builder /usr/local/bin /usr/local/bin
 
 # Copy application code
 COPY ./src /app
-
-# Remove pip and ensurepip, which the runtime does not use. Their vendored
-# libraries are fixable high findings, and the builder copies pip in
-USER root
-RUN rm -rf /usr/local/lib/python3.14/site-packages/pip \
-    /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
-    /usr/local/lib/python3.14/ensurepip \
-    /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
-USER motu
 
 # Expose ports and define execution entry points
 EXPOSE 5000
