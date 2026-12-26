@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.4](https://github.com/yukinmax/motu-bridge/compare/v0.12.3...v0.12.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* Keep a held-up resend from sending old state ([#117](https://github.com/yukinmax/motu-bridge/issues/117)) ([a326ac2](https://github.com/yukinmax/motu-bridge/commit/a326ac29bc2af3ae9e8f0b5c9455a157c4041b19))
+
 ## [0.12.3](https://github.com/yukinmax/motu-bridge/compare/v0.12.2...v0.12.3) (2026-12-26)
 
 
