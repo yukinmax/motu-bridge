@@ -461,7 +461,7 @@ class PanelController(ChangeHandler):
             messages += self._meter_feedback(hwcids=hwcids)
         sent_hwcids = {hwcid for message in messages for hwcid in message["HWCIDs"]}
         if sent_hwcids:
-            logger.info("Sending the panel feedback for %s", sorted(sent_hwcids))
+            logger.info("Sending the panel feedback for %d controls", len(sent_hwcids))
         await self._send(messages)
 
     @staticmethod
