@@ -13,8 +13,10 @@ from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandle
 
 logger = logging.getLogger(__name__)
 
-# Seconds without a new map entry before the new ones are reported.
-_AVAILABILITY_REPORT_SETTLE_DELAY = 0.1
+# Seconds without a new map entry before the new ones are reported. The
+# panel can draw LEDs dimmed when their state arrives less than about 0.2 s
+# after its last reply to a new connection, so this waits past that.
+_AVAILABILITY_REPORT_SETTLE_DELAY = 0.3
 _CLOSE_TIMEOUT = 2  # seconds to wait for a graceful disconnect
 
 # TCP keepalive: a dead connection is detected in about 19 s
