@@ -748,6 +748,14 @@ async def test_silent_meters_are_sent_without_waking_the_panel(
     assert (ready_panel.last_activity > 0) == wakes
 
 
+async def test_a_map_without_meters_does_not_wake_the_panel(store, ready_panel, http):
+    controller = _panel_controller(
+        FEEDBACK, panel=ready_panel, datastore=store, http=http
+    )
+    await _update_meters(controller, {f"{METER_PATH}/0": [motu.METER_SCALE]})
+    assert ready_panel.sent == []
+
+
 @pytest.mark.parametrize(
     ("hwcids", "feedback", "meters", "warns", "logged"),
     [
@@ -903,40 +911,52 @@ async def test_a_live_meter_update_sends_a_changed_level_or_peak(
     assert _meter_hwcids(ready_panel.sent) == sent
 
 
+@pytest.mark.parametrize(
+    ("data", "feed"),
+    [
+        pytest.param(
+            {"hwcids": {*ALL_CONTROLS, METER_HWC}}, FEED_PANEL_MAP, id="resend"
+        ),
+        pytest.param(
+            {f"{METER_PATH}/0": [motu.METER_SCALE]}, FEED_METERS, id="live-meters"
+        ),
+    ],
+)
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
-async def test_a_meter_resend_held_in_the_wakeup_keeps_the_newer_levels(
-    store, ready_panel, http, monkeypatch
+async def test_a_held_wakeup_does_not_send_old_state_after_newer_state(
+    store, ready_panel, http, monkeypatch, data, feed
 ):
-    """A live update passes while the resend of the meter waits in wakeup(), so
-    the next update is compared with the newer levels, not with the re-sent
-    ones."""
-    await handle_raw_panel_map_until_reported(ready_panel, [METER_HWC])
+    """Newer fader, mute and meter values are sent while a resend or a live
+    meter update is in progress, so nothing older follows once it finishes."""
+    await handle_raw_panel_map_until_reported(ready_panel, [*ALL_CONTROLS, METER_HWC])
     controller = _panel_controller(
-        {METER_PATH: {"display1": _mono_meter_display(METER_HWC)}},
+        {**FEEDBACK, METER_PATH: {"display1": _post_fader_meter_display(METER_HWC)}},
         panel=ready_panel,
         datastore=store,
         http=http,
-        meters_data={f"{METER_PATH}/0": [motu.METER_SCALE], f"{METER_PATH}/1": [0]},
+        meters_data={f"{METER_PATH}/0": [motu.METER_SCALE]},
     )
-    resend_waits = asyncio.Event()
-    finish_resend = asyncio.Event()
+    finish_wakeup = asyncio.Event()
+    wakeups = 0
 
     async def wakeup():
-        if not resend_waits.is_set():
-            resend_waits.set()
-            await finish_resend.wait()
+        nonlocal wakeups
+        wakeups += 1
+        if wakeups == 1:
+            await finish_wakeup.wait()
 
     monkeypatch.setattr(ready_panel, "wakeup", wakeup)
+    newer = {SEND_PATH: 0.5, MUTE_PATH: 1.0}
     async with asyncio.timeout(WAIT_TIMEOUT), asyncio.TaskGroup() as tasks:
-        tasks.create_task(
-            controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
-        )
-        await resend_waits.wait()
-        await _update_meters(controller, {f"{METER_PATH}/2": [500]})
-        finish_resend.set()
-    ready_panel.sent.clear()
-    await _update_meters(controller, {f"{METER_PATH}/3": [0]})
-    assert _meter_hwcids(ready_panel.sent) == [METER_HWC]
+        tasks.create_task(controller.on_change(data, feed=feed))
+        # One tick lets the update run until it waits, if it waits at all.
+        await asyncio.sleep(0)
+        store.data.update(newer)
+        await controller.on_change(newer, feed=FEED_DATASTORE)
+        await controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
+        ready_panel.sent.clear()
+        finish_wakeup.set()
+    assert ready_panel.sent == []
 
 
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
@@ -959,8 +979,7 @@ async def test_a_meter_resend_is_seeded_from_the_newest_levels(
     ready_panel.sent.clear()
     await controller.on_change({"hwcids": {METER_HWC}}, feed=FEED_PANEL_MAP)
     assert ready_panel.sent == [
-        ready_panel.cmd_wakeup(),
-        ready_panel.hwc_meter(METER_HWC, mono=True, peak1=METER_UNITY),
+        ready_panel.hwc_meter(METER_HWC, mono=True, peak1=METER_UNITY)
     ]
 
 
