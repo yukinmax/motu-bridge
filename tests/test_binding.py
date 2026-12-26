@@ -801,8 +801,9 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
 ):
     """The controls that appear in the panel map get every mapped datastore
     value with its full style and a meter frame even though nothing changed, in
-    one write. A path the datastore lacks is logged once. The info log names the
-    controls whose feedback was built, and is left out when nothing is sent."""
+    one write. A path the datastore lacks is logged once. The info log gives the
+    number of controls whose feedback was built, and is left out when nothing
+    is sent."""
     controller = _panel_controller(
         {
             **FEEDBACK,
@@ -832,7 +833,8 @@ async def test_panel_controller_resends_the_feedback_of_the_given_controls(
         for record in caplog.records
         if record.getMessage().startswith("Sending the panel feedback")
     ]
-    assert logs == ([f"Sending the panel feedback for {logged}"] if logged else [])
+    expected = f"Sending the panel feedback for {len(logged)} controls"
+    assert logs == ([expected] if logged else [])
 
 
 @pytest.mark.parametrize(
