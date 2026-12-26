@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.6](https://github.com/yukinmax/motu-bridge/compare/v0.12.5...v0.12.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* Wait longer before the first panel feedback ([#122](https://github.com/yukinmax/motu-bridge/issues/122)) ([0a491f5](https://github.com/yukinmax/motu-bridge/commit/0a491f5079c806f0cc83b100b286492df4e12e0c))
+
 ## [0.12.5](https://github.com/yukinmax/motu-bridge/compare/v0.12.4...v0.12.5) (2026-12-26)
 
 
