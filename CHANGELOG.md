@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.5](https://github.com/yukinmax/motu-bridge/compare/v0.12.4...v0.12.5) (2026-12-26)
+
+
+### Bug Fixes
+
+* Copy only the dependencies into the image ([#121](https://github.com/yukinmax/motu-bridge/issues/121)) ([944474e](https://github.com/yukinmax/motu-bridge/commit/944474ef310afc1a77c0b0808f185d65a25f8d12))
+* Log a count instead of every re-sent control ([#119](https://github.com/yukinmax/motu-bridge/issues/119)) ([55286f6](https://github.com/yukinmax/motu-bridge/commit/55286f66909708a12bbc934f1fcfc7d09f3bf8e3))
+
 ## [0.12.4](https://github.com/yukinmax/motu-bridge/compare/v0.12.3...v0.12.4) (2026-12-26)
 
 
