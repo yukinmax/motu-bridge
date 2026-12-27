@@ -16,7 +16,7 @@ from typing import Protocol
 # Change feeds, passed as on_change(feed=...).
 FEED_PANEL_EVENTS = "panel_events"  # HWC event: data = {"hwcid": str, "value": str}
 FEED_PANEL_MAP = (
-    "panel_map"  # controls that became available: data = {"hwcids": frozenset[int]}
+    "panel_map"  # controls reported available: data = {"hwcids": frozenset[int]}
 )
 FEED_DATASTORE = "datastore"  # MOTU datastore diff: path -> value
 FEED_METERS = "meters"  # MOTU meters diff: path -> samples

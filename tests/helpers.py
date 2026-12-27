@@ -83,7 +83,7 @@ async def handle_raw_panel_lines_one_per_turn(
 async def wait_until_panel_hwcids_availability_reported(
     panel: raw_panel.RawPanel,
 ) -> None:
-    """Wait until the task that reports the panel hwcids that became available
+    """Wait until the task that reports the available panel hwcids
     has finished, if one is running."""
     task = panel._availability_report_task
     if task is not None:
