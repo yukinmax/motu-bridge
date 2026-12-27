@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.7](https://github.com/yukinmax/motu-bridge/compare/v0.12.6...v0.12.7) (2026-12-27)
+
+
+### Bug Fixes
+
+* Report controls the panel map announces again ([#124](https://github.com/yukinmax/motu-bridge/issues/124)) ([3b802ab](https://github.com/yukinmax/motu-bridge/commit/3b802ab4fbbc00197b7a648af486f8e22ea4696e))
+
 ## [0.12.6](https://github.com/yukinmax/motu-bridge/compare/v0.12.5...v0.12.6) (2026-12-26)
 
 
