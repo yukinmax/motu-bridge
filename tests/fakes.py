@@ -297,7 +297,8 @@ class FakeSupervisedEndpoint:
 
     Records each call in calls, as "refresh", "poll" or "handle_outage", and
     the calls that were canceled in canceled_calls. handle_outage() is not
-    scripted: it raises outage_error when one is given.
+    scripted: it raises outage_error when one is given. notify() records the
+    changes it is given in notified.
     """
 
     def __init__(
@@ -310,6 +311,7 @@ class FakeSupervisedEndpoint:
         self._outage_error = outage_error
         self.calls: list[str] = []
         self.canceled_calls: list[str] = []
+        self.notified: list[dict] = []
         self._script = list(script)
         self._script_used_up = asyncio.Event()
 
@@ -317,6 +319,9 @@ class FakeSupervisedEndpoint:
         self.calls.append("refresh")
         await self._run_next_call("refresh")
         return None
+
+    async def notify(self, changes: dict) -> None:
+        self.notified.append(changes)
 
     async def poll(self) -> None:
         self.calls.append("poll")
