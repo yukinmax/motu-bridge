@@ -343,7 +343,7 @@ async def test_poll_passes_the_changes_of_each_refresh_to_the_change_handlers(
     http.responses = [_ok({"a": 1}), NOT_MODIFIED, _ok({"a": 2}, "2")]
     polls = 0
 
-    async def sleep(delay):
+    async def sleep(_delay):
         nonlocal polls
         polls += 1
         if polls == 3:

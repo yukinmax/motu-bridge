@@ -946,7 +946,7 @@ async def test_a_motu_sync_recovers_after_a_failed_request(
 
 
 async def test_the_motu_supervisor_passes_changes_on_only_after_the_sync(
-    motu_server, motu_datastore, motu_meters, supervise_motu, recorder
+    motu_server, motu_datastore, motu_meters, supervise_motu, recorder, monkeypatch
 ):
     """The refresh that syncs an endpoint passes nothing on. A later change,
     and a change made while the MOTU was unreachable, are passed on."""
@@ -960,13 +960,20 @@ async def test_the_motu_supervisor_passes_changes_on_only_after_the_sync(
 
     await motu_server.change("datastore", {MUTE_PATH: 1.0})
     async with asyncio.timeout(WAIT_TIMEOUT):
-        while not recorder.changes:
-            await asyncio.sleep(0.001)
+        await recorder.changed.wait()
     assert recorder.changes == [({MUTE_PATH: 1.0}, "datastore", None)]
 
     # The MOTU stays unreachable until the poller has dropped the ETag, so the
     # change is found by the refresh that recovers, which fetches the full
     # state.
+    outage = asyncio.Event()
+    handle_outage = motu_datastore.handle_outage
+
+    async def record_outage() -> None:
+        await handle_outage()
+        outage.set()
+
+    monkeypatch.setattr(motu_datastore, "handle_outage", record_outage)
     motu_down = True
 
     async def fail_while_down() -> None:
@@ -975,11 +982,11 @@ async def test_the_motu_supervisor_passes_changes_on_only_after_the_sync(
 
     motu_server.before_response = fail_while_down
     async with asyncio.timeout(WAIT_TIMEOUT):
-        while motu_datastore.etag is not None:
-            await asyncio.sleep(0.001)
+        await outage.wait()
+    assert motu_datastore.etag is None
+    recorder.changed.clear()
     await motu_server.change("datastore", {MUTE_PATH: 0.0})
     motu_down = False
     async with asyncio.timeout(WAIT_TIMEOUT):
-        while len(recorder.changes) < 2:
-            await asyncio.sleep(0.001)
+        await recorder.changed.wait()
     assert recorder.changes[1:] == [({MUTE_PATH: 0.0}, "datastore", None)]
