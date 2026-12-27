@@ -13,9 +13,10 @@ from feeds import FEED_PANEL_EVENTS, FEED_PANEL_MAP, ChangeHandler, ChangeHandle
 
 logger = logging.getLogger(__name__)
 
-# Seconds without a new map entry before the new ones are reported. The
-# panel can draw LEDs dimmed when their state arrives less than about 0.2 s
-# after its last reply to a new connection, so this waits past that.
+# Seconds without a map entry for an available control before the pending
+# ones are reported. The panel can draw LEDs dimmed when their state arrives
+# less than about 0.2 s after its last reply to a new connection, so this
+# waits past that.
 _AVAILABILITY_REPORT_SETTLE_DELAY = 0.3
 _CLOSE_TIMEOUT = 2  # seconds to wait for a graceful disconnect
 
@@ -137,8 +138,8 @@ class RawPanel:
         self._last_wakeup = 0.0
         self._wakeup_min_interval = wakeup_min_interval
         self._change_handlers = ChangeHandlers()
-        # The ids that became available in the map and are not reported yet, when
-        # the last one did, and the task that reports them.
+        # The available ids from the map that are not reported yet, when the
+        # last one was added, and the task that reports them.
         self._availability_report_hwcids: set[int] = set()
         self._availability_report_last_added_at = 0.0
         self._availability_report_task: asyncio.Task | None = None
@@ -276,7 +277,7 @@ class RawPanel:
     def _update_map(self, value: str) -> None:
         k, v = value.split(":")
         hwcid = available_hwcid(v)
-        if hwcid is not None and hwcid != available_hwcid(self._panel_map.get(k, "0")):
+        if hwcid is not None:
             self._availability_report_hwcids.add(hwcid)
             self._availability_report_last_added_at = time.perf_counter()
             if self._availability_report_task is None:
@@ -286,8 +287,8 @@ class RawPanel:
         self._panel_map[k] = v
 
     async def _availability_report(self) -> None:
-        """Report the ids that became available in the map as one change, when
-        the panel is ready and no more have arrived for
+        """Report the available ids from the map as one change, when the panel
+        is ready and no more have arrived for
         _AVAILABILITY_REPORT_SETTLE_DELAY. A burst of map entries, such as the
         whole map of a new connection or of a panel that wakes up, is one
         change."""

@@ -102,8 +102,8 @@ async def ready_panel(connected_panel) -> RecordingPanel:
 
 @pytest.fixture
 def short_availability_report_settle_delay(monkeypatch) -> None:
-    """A short wait before the panel reports the controls that appeared in its
-    map, so that a test waits for it without slowing the suite."""
+    """A short wait before the panel reports the controls that its map
+    reports as available, so that a test waits for it without slowing the suite."""
     monkeypatch.setattr(raw_panel, "_AVAILABILITY_REPORT_SETTLE_DELAY", 0.02)
 
 

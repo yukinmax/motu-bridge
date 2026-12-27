@@ -628,7 +628,7 @@ def test_available_hwcid_of_a_map_value(map_value, hwcid):
 
 
 # ---------------------------------------------------------------------------
-# Map changes: the controls that became available are reported once per burst
+# Map changes: the controls that the map reports as available, once per burst
 # ---------------------------------------------------------------------------
 
 
@@ -659,6 +659,17 @@ async def test_a_wake_up_reports_its_whole_map_once(ready_panel, recorder):
 
 
 @pytest.mark.usefixtures("short_availability_report_settle_delay")
+async def test_a_repeated_map_is_reported_again(ready_panel, recorder):
+    """A panel that wakes up without having marked its controls unavailable
+    sends the same map lines again."""
+    await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    await handle_raw_panel_lines_one_per_turn(ready_panel, *RAW_PANEL_MAP_LINES)
+    await wait_until_panel_hwcids_availability_reported(ready_panel)
+    assert recorder.changes == [map_change(1, 2), map_change(1, 2)]
+
+
+@pytest.mark.usefixtures("short_availability_report_settle_delay")
 async def test_a_late_control_is_reported_on_its_own(ready_panel, recorder):
     await handle_raw_panel_lines(ready_panel, *RAW_PANEL_MAP_LINES)
     await wait_until_panel_hwcids_availability_reported(ready_panel)
@@ -674,11 +685,11 @@ async def test_a_late_control_is_reported_on_its_own(ready_panel, recorder):
     [
         pytest.param([], "map=1:1", {1}, id="new-entry"),
         pytest.param(["map=1:0"], "map=1:1", {1}, id="absent-to-available"),
-        pytest.param(["map=1:1"], "map=1:1", set(), id="unchanged"),
+        pytest.param(["map=1:1"], "map=1:1", {1}, id="unchanged"),
         pytest.param(["map=1:1"], "map=1:0", set(), id="becomes-absent"),
         pytest.param([], "map=1:2147483649", {1}, id="off-screen-control"),
         pytest.param([], "map=1:2147483648", set(), id="off-screen-flag-only"),
-        pytest.param(["map=1:2147483649"], "map=1:1", set(), id="comes-on-screen"),
+        pytest.param(["map=1:2147483649"], "map=1:1", {1}, id="comes-on-screen"),
         pytest.param(["map=1:1"], "map=1:7", {7}, id="remapped"),
     ],
 )
