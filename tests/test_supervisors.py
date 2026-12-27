@@ -750,6 +750,8 @@ async def test_each_motu_attempt_refreshes_before_it_polls(supervise_motu):
     supervise_motu(datastore, FakeSupervisedEndpoint("meters", MOTU_CALL_RETURNS))
     await datastore.wait_until_script_used_up()
     assert datastore.calls == ["refresh", "refresh", "poll", "refresh"]
+    # The refresh that recovers returns None, so nothing is passed on.
+    assert datastore.notified == []
 
 
 async def test_a_failing_handle_outage_is_logged_and_polling_goes_on(
@@ -941,3 +943,43 @@ async def test_a_motu_sync_recovers_after_a_failed_request(
         logging.WARNING,
         logging.INFO,
     ]
+
+
+async def test_the_motu_supervisor_passes_changes_on_only_after_the_sync(
+    motu_server, motu_datastore, motu_meters, supervise_motu, recorder
+):
+    """The refresh that syncs an endpoint passes nothing on. A later change,
+    and a change made while the MOTU was unreachable, are passed on."""
+    motu_server.long_poll_timeout = 0.01
+    motu_server.datastore = {MUTE_PATH: 0.0}
+    motu_datastore.add_change_handler(recorder)
+    supervisor, _ = supervise_motu(motu_datastore, motu_meters)
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        await supervisor.wait_synced()
+    assert recorder.changes == []
+
+    await motu_server.change("datastore", {MUTE_PATH: 1.0})
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        while not recorder.changes:
+            await asyncio.sleep(0.001)
+    assert recorder.changes == [({MUTE_PATH: 1.0}, "datastore", None)]
+
+    # The MOTU stays unreachable until the poller has dropped the ETag, so the
+    # change is found by the refresh that recovers, which fetches the full
+    # state.
+    motu_down = True
+
+    async def fail_while_down() -> None:
+        if motu_down:
+            motu_server.statuses = [500]
+
+    motu_server.before_response = fail_while_down
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        while motu_datastore.etag is not None:
+            await asyncio.sleep(0.001)
+    await motu_server.change("datastore", {MUTE_PATH: 0.0})
+    motu_down = False
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        while len(recorder.changes) < 2:
+            await asyncio.sleep(0.001)
+    assert recorder.changes[1:] == [({MUTE_PATH: 0.0}, "datastore", None)]

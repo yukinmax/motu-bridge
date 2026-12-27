@@ -221,9 +221,6 @@ class _Endpoint:
         self.etag: str | None = None
         self.client_id: int | None = None
         self.data: dict = {}
-        # Set by the first refresh that stores data, so that the local copy is
-        # something to compare the next refresh with.
-        self._has_baseline = False
         # Set by handle_outage(), cleared by the next successful refresh.
         self._in_outage = False
         self._change_handlers = ChangeHandlers()
@@ -236,15 +233,11 @@ class _Endpoint:
         return f"http://{self.host}:{self.port}/{self.base_path}"
 
     async def refresh(self) -> dict | None:
-        """Fetch the changes since the last refresh, in one attempt, and pass
-        them to the change handlers. Returns them, or None when nothing
-        changed. Raises MotuRequestError when the request fails.
+        """Fetch the changes since the last refresh, in one attempt, and store
+        them in the local copy. Returns them, or None when nothing changed.
+        Raises MotuRequestError when the request fails.
 
-        _changes() decides which parts of a response count as changes.
-
-        The first refresh that stores data is not passed to the change
-        handlers: there is nothing to compare it with, and the panel seeds
-        itself from the snapshot."""
+        _changes() decides which parts of a response count as changes."""
         params: dict = {}
         if self.refresh_params:
             params.update(self.refresh_params)
@@ -279,11 +272,11 @@ class _Endpoint:
         self.data.update(data_diff)
         logger.debug("Modified: %s -> %s", self.base_path, data_diff)
         self._on_data_updated(data_diff)
-        had_baseline = self._has_baseline
-        self._has_baseline = True
-        if had_baseline:
-            await self._change_handlers.on_change(data_diff, feed=self.feed)
         return data_diff
+
+    async def notify(self, changes: dict, *, origin: str | None = None) -> None:
+        """Pass changes to the change handlers. origin is passed on to them."""
+        await self._change_handlers.on_change(changes, feed=self.feed, origin=origin)
 
     async def handle_outage(self) -> None:
         """Marks the endpoint as in an outage, until its next successful
@@ -309,12 +302,14 @@ class _Endpoint:
 
     async def poll(self) -> None:
         """Refresh until canceled or a refresh raises, which ends the poll with
-        that exception for its supervisor to start it again."""
+        that exception for its supervisor to start it again. The changes of
+        each refresh are passed to the change handlers."""
         logger.info("Polling MOTU %s (%s:%s)...", self.base_path, self.host, self.port)
         try:
             while True:
                 started = time.perf_counter()
-                await self.refresh()
+                if changes := await self.refresh():
+                    await self.notify(changes)
                 interval = self.idle_interval if self.idle else 0.0
                 wait = max(0, interval - (time.perf_counter() - started))
                 await asyncio.sleep(wait)
@@ -386,7 +381,7 @@ class DataStore(_Endpoint):
         data_diff = {path: value}
         self.data.update(data_diff)
         logger.debug("Modified: %s -> %s", self.base_path, data_diff)
-        await self._change_handlers.on_change(data_diff, feed=self.feed, origin=origin)
+        await self.notify(data_diff, origin=origin)
         return value
 
 
@@ -446,7 +441,7 @@ class Meters(_Endpoint):
         changes = {path: [0] * len(samples) for path, samples in self.data.items()}
         self.data.update(changes)
         self._on_data_updated(changes)
-        await self._change_handlers.on_change(changes, feed=self.feed)
+        await self.notify(changes)
 
     @override
     def _on_data_updated(self, data_diff: dict) -> None:

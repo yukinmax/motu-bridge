@@ -30,21 +30,12 @@ async def _set_in_datastore(datastore, _http) -> None:
     await datastore.set(MUTE_PATH, 1.0)
 
 
-async def _refresh_datastore(datastore, http) -> None:
-    """The first refresh seeds the datastore, the second one changes it."""
-    http.responses = [_ok({"a": 1}), _ok({"a": 2}, "2")]
-    await datastore.refresh()
-    await datastore.refresh()
+async def _notify_datastore(datastore, _http) -> None:
+    await datastore.notify({MUTE_PATH: 1.0})
 
 
-async def _refresh_meters(meters, http) -> None:
-    """The first refresh seeds the meters, the second one changes them."""
-    http.responses = [
-        _ok({f"{METER_PATH}/0": [1, 2]}),
-        _ok({f"{METER_PATH}/0": [3, 4]}, "2"),
-    ]
-    await meters.refresh()
-    await meters.refresh()
+async def _notify_meters(meters, _http) -> None:
+    await meters.notify({f"{METER_PATH}/0": [3, 4]})
 
 
 class _StopPollError(Exception):
@@ -344,6 +335,29 @@ async def test_meters_poll_waits_the_idle_interval_only_while_idle(
     assert slept == [pytest.approx(wait, abs=5)]
 
 
+async def test_poll_passes_the_changes_of_each_refresh_to_the_change_handlers(
+    datastore, http, recorder, monkeypatch
+):
+    """Every refresh of the poll that brings changes passes them on, and one
+    that brings none passes nothing."""
+    http.responses = [_ok({"a": 1}), NOT_MODIFIED, _ok({"a": 2}, "2")]
+    polls = 0
+
+    async def sleep(delay):
+        nonlocal polls
+        polls += 1
+        if polls == 3:
+            raise _StopPollError
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(_StopPollError):
+        await datastore.poll()
+    assert recorder.changes == [
+        ({"a": 1}, "datastore", None),
+        ({"a": 2}, "datastore", None),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Change handlers
 # ---------------------------------------------------------------------------
@@ -354,9 +368,9 @@ async def test_meters_poll_waits_the_idle_interval_only_while_idle(
     [
         pytest.param("datastore", _set_in_datastore, "datastore", id="datastore-set"),
         pytest.param(
-            "datastore", _refresh_datastore, "datastore", id="datastore-refresh"
+            "datastore", _notify_datastore, "datastore", id="datastore-notify"
         ),
-        pytest.param("meters", _refresh_meters, "meters", id="meters-refresh"),
+        pytest.param("meters", _notify_meters, "meters", id="meters-notify"),
     ],
 )
 async def test_a_second_change_handler_gets_the_change(
@@ -463,7 +477,8 @@ async def test_datastore_set_failure_does_not_block_the_next_write(datastore, ht
 
 
 async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder):
-    """The first refresh seeds the local copy without notifying anyone."""
+    """The first refresh seeds the local copy, and a later one returns only
+    what changed."""
     http.responses = [
         _ok({"a": 1, "b": 2}, "1"),
         _ok({"b": 3}, "2"),
@@ -475,15 +490,15 @@ async def test_datastore_refresh_diffs_and_sends_etags(datastore, http, recorder
     assert await datastore.refresh() is None
     assert [r["etag"] for r in http.requests] == [None, "1", "2"]
     assert datastore.data == {"a": 1, "b": 3}
-    assert recorder.changes == [({"b": 3}, "datastore", None)]
+    assert recorder.changes == []
 
 
-async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
-    datastore, http, recorder
+async def test_datastore_refresh_after_an_outage_returns_only_the_changes(
+    datastore, http
 ):
     """After an outage is handled the ETag is gone, so the next refresh
-    fetches the full state, and only what differs from the local copy is passed
-    on."""
+    fetches the full state, and only what differs from the local copy is
+    returned."""
     http.responses = [
         _ok({"a": 1, "b": 2}, "1"),
         motu.MotuRequestError("down"),
@@ -496,7 +511,6 @@ async def test_datastore_refresh_after_an_outage_notifies_only_the_changes(
     assert await datastore.refresh() == {"b": 3, "c": 4}
     assert [r["etag"] for r in http.requests] == [None, "1", None]
     assert datastore.data == {"a": 1, "b": 3, "c": 4}
-    assert recorder.changes == [({"b": 3, "c": 4}, "datastore", None)]
 
 
 @pytest.mark.parametrize(
@@ -547,11 +561,8 @@ def test_meters_idle(meters, peaks, idle):
     assert meters.idle is idle
 
 
-async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
-    meters, http, recorder
-):
-    """The first refresh seeds the meters and computes their peaks, without
-    notifying."""
+async def test_meters_refresh_computes_peaks(meters, http):
+    """The first refresh seeds the meters and computes their peaks."""
     http.responses = [
         _ok({f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [3, 0]}),
         _ok({f"{METER_PATH}/1": [3, 5]}, "2"),
@@ -566,12 +577,10 @@ async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
         "meters": METER_PATH,
         "client": meters.client_id,
     }
-    assert recorder.changes == []
     diff = await meters.refresh()
     assert diff == {f"{METER_PATH}/1": [3, 5]}
     assert meters.peaks == [3, 5]
     assert meters.levels == [3, 5]
-    assert recorder.changes == [(diff, "meters", None)]
 
 
 @pytest.mark.parametrize(
@@ -616,15 +625,14 @@ async def test_meters_refresh_computes_peaks_and_notifies_after_the_first(
     ],
 )
 async def test_meters_refresh_passes_a_frame_unless_idle_and_already_stored(
-    meters, http, recorder, seed, update, passed, levels, peaks
+    meters, http, seed, update, passed, levels, peaks
 ):
-    """A frame is passed on even when its slot already holds it, unless the
+    """A frame is returned even when its slot already holds it, unless the
     meters are idle, and the last frame of a batch is the newest."""
     http.responses = [_ok(seed), _ok(update, "2")]
     await meters.refresh()
     assert await meters.refresh() == (update if passed else None)
     assert (meters.levels, meters.peaks) == (levels, peaks)
-    assert recorder.changes == ([(update, "meters", None)] if passed else [])
 
 
 async def test_meters_handle_outage_zeroes_the_levels_and_notifies(
@@ -646,10 +654,8 @@ async def test_meters_handle_outage_before_any_data_does_not_notify(meters, reco
     assert recorder.changes == []
 
 
-async def test_meters_refresh_after_an_outage_restores_the_levels(
-    meters, http, recorder
-):
-    """The full state is passed on as is, so it brings the levels back even
+async def test_meters_refresh_after_an_outage_restores_the_levels(meters, http):
+    """The full state is returned as is, so it brings the levels back even
     when the newest slot is silent, as the zeros are."""
     levels = {f"{METER_PATH}/0": [1, 2], f"{METER_PATH}/1": [0, 0]}
     http.responses = [_ok(levels), _ok(levels, "5")]
@@ -660,5 +666,4 @@ async def test_meters_refresh_after_an_outage_restores_the_levels(
     assert meters.data == diff
     assert meters.peaks == [1, 2]
     assert meters.levels == [0, 0]
-    assert recorder.changes[-1] == (diff, "meters", None)
     assert [r["etag"] for r in http.requests] == [None, None]

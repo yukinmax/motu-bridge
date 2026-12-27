@@ -205,6 +205,8 @@ class SupervisedEndpoint(Protocol):
 
     async def refresh(self) -> dict | None: ...
 
+    async def notify(self, changes: dict) -> None: ...
+
     async def poll(self) -> None: ...
 
     async def handle_outage(self) -> None: ...
@@ -278,8 +280,13 @@ class _EndpointPoller:
         """Refresh the endpoint, then poll it until the poll ends. Raises
         MotuRequestError when a request fails, which is expected when the MOTU
         is unreachable, and _AttemptFailed when the poll returns, which is a
-        bug that is logged here."""
-        await self._endpoint.refresh()
+        bug that is logged here.
+
+        Once the endpoint is synced, the changes of the refresh are passed to
+        the change handlers."""
+        changes = await self._endpoint.refresh()
+        if self.synced.is_set() and changes:
+            await self._endpoint.notify(changes)
         self.synced.set()
         self._outage.recovered()
         self._request_failures = 0
@@ -297,8 +304,7 @@ class MotuSupervisor:
     scaling reads the fader and mute values from the datastore.
 
     Each attempt refreshes the endpoint, then polls it. An endpoint is synced
-    by its first successful refresh; wait_synced() waits for both. Whether a
-    refresh passes its changes to the change handlers is up to the endpoint.
+    by its first successful refresh; wait_synced() waits for both.
     """
 
     def __init__(
