@@ -14,7 +14,7 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 if TYPE_CHECKING:
     import raw_panel
@@ -368,6 +368,115 @@ class MotuController(ChangeHandler):
         await self._write(cfg.path, value, origin=str(hwcid))
 
 
+class Feedback(Protocol):
+    """Builds the panel message for one feedback target."""
+
+    def build(
+        self,
+        target: FeedbackTarget,
+        value: Any,
+        *,
+        echo: bool = False,
+        init: bool = False,
+    ) -> dict: ...
+
+
+class ButtonFeedback(Feedback):
+    """Button feedback: the mode and color for the target's on/off state."""
+
+    def __init__(self, panel: raw_panel.RawPanel) -> None:
+        self._panel = panel
+
+    @staticmethod
+    def _resolve_style(style: dict | None, *, active: bool, init: bool) -> dict | None:
+        """Resolve a mode or color dict for the on/off state. A pair is
+        (on, off). Returns None when style is empty or static outside init."""
+        if not style:
+            return None
+        resolved = {}
+        status_dependent = False
+        for key, value in style.items():
+            if isinstance(value, (tuple, list)) and len(value) == 2:
+                resolved[key] = value[0] if active else value[1]
+                status_dependent = True
+            else:
+                resolved[key] = value
+        return resolved if init or status_dependent else None
+
+    @override
+    def build(
+        self,
+        target: FeedbackTarget,
+        value: Any,
+        *,
+        echo: bool = False,
+        init: bool = False,
+    ) -> dict:
+        active = (value == target.value) if target.value is not None else bool(value)
+        msg: dict = {}
+        mode = self._resolve_style(target.mode, active=active, init=init)
+        if mode is not None:
+            msg.update(self._panel.hwc_mode(target.hwcid, **mode))
+        color = self._resolve_style(target.color, active=active, init=init)
+        if color is not None:
+            msg.update(self._panel.hwc_color(target.hwcid, **color))
+        return msg
+
+
+class FaderFeedback(Feedback):
+    """Fader feedback: static mode and color on init, and the fader position
+    unless the change is an echo."""
+
+    def __init__(
+        self, panel: raw_panel.RawPanel, fader_scale: mixer.LevelScale
+    ) -> None:
+        self._panel = panel
+        self._fader_scale = fader_scale
+
+    @override
+    def build(
+        self,
+        target: FeedbackTarget,
+        value: Any,
+        *,
+        echo: bool = False,
+        init: bool = False,
+    ) -> dict:
+        msg: dict = {}
+        if init:
+            if target.mode:
+                msg.update(self._panel.hwc_mode(target.hwcid, **target.mode))
+            if target.color:
+                msg.update(self._panel.hwc_color(target.hwcid, **target.color))
+        if not echo:
+            position = int(self._fader_scale.from_gain(float(value)))
+            msg.update(self._panel.hwc_fader(target.hwcid, position))
+        return msg
+
+
+class DisplayFeedback(Feedback):
+    """Display feedback: the value as dB text."""
+
+    def __init__(self, panel: raw_panel.RawPanel) -> None:
+        self._panel = panel
+
+    @override
+    def build(
+        self,
+        target: FeedbackTarget,
+        value: Any,
+        *,
+        echo: bool = False,
+        init: bool = False,
+    ) -> dict:
+        txt = target.text or {}
+        return self._panel.hwc_text(
+            target.hwcid,
+            text1=f"{mixer.gain_to_db(value): 5.1f}",
+            **txt,
+        )
+
+
 class PanelController(ChangeHandler):
     """MOTU → panel feedback.
 
@@ -393,12 +502,10 @@ class PanelController(ChangeHandler):
         self._meter_multipliers: dict[int, float] = {}
         # The last bundle built for each meter, by hwcid.
         self._last_meter_bundles: dict[int, tuple[int | None, ...]] = {}
-        # The feedback handlers share one signature, so some ignore echo or init
-        # (ARG002), until per-kind feedback classes share one interface
-        self._kind_handlers = {
-            "button": self._handle_button,
-            "fader": self._handle_fader,
-            "display": self._handle_display,
+        self._kind_handlers: dict[str, Feedback] = {
+            "button": ButtonFeedback(panel),
+            "fader": FaderFeedback(panel, fader_scale),
+            "display": DisplayFeedback(panel),
         }
 
     @property
@@ -464,92 +571,6 @@ class PanelController(ChangeHandler):
             logger.info("Sending the panel feedback for %d controls", len(sent_hwcids))
         await self._send(messages)
 
-    @staticmethod
-    def _is_status_dependent(style: dict | None) -> bool:
-        """True when a field picks a value from the on/off state."""
-        if not style:
-            return False
-        return any(
-            isinstance(value, (tuple, list)) and len(value) == 2
-            for value in style.values()
-        )
-
-    @staticmethod
-    def _resolve_style(style: dict, active: bool) -> dict:
-        """Resolve a mode or color dict. A pair is (on, off)."""
-        resolved = {}
-        for key, value in style.items():
-            if isinstance(value, (tuple, list)) and len(value) == 2:
-                resolved[key] = value[0] if active else value[1]
-            else:
-                resolved[key] = value
-        return resolved
-
-    def _handle_button(
-        self,
-        target: FeedbackTarget,
-        value: Any,
-        *,
-        echo: bool = False,  # noqa: ARG002
-        init: bool = False,
-    ) -> dict:
-        active = (value == target.value) if target.value is not None else bool(value)
-        msg: dict = {}
-        if target.mode and (init or self._is_status_dependent(target.mode)):
-            msg.update(
-                self._panel.hwc_mode(
-                    target.hwcid, **self._resolve_style(target.mode, active)
-                )
-            )
-        if target.color and (init or self._is_status_dependent(target.color)):
-            msg.update(
-                self._panel.hwc_color(
-                    target.hwcid, **self._resolve_style(target.color, active)
-                )
-            )
-        return msg
-
-    def _handle_fader(
-        self,
-        target: FeedbackTarget,
-        value: Any,
-        *,
-        echo: bool = False,
-        init: bool = False,
-    ) -> dict:
-        msg: dict = {}
-        if target.mode and (init or self._is_status_dependent(target.mode)):
-            msg.update(
-                self._panel.hwc_mode(
-                    target.hwcid, **self._resolve_style(target.mode, True)
-                )
-            )
-        if target.color and (init or self._is_status_dependent(target.color)):
-            msg.update(
-                self._panel.hwc_color(
-                    target.hwcid, **self._resolve_style(target.color, True)
-                )
-            )
-        if not echo:
-            position = int(self._fader_scale.from_gain(float(value)))
-            msg.update(self._panel.hwc_fader(target.hwcid, position))
-        return msg
-
-    def _handle_display(
-        self,
-        target: FeedbackTarget,
-        value: Any,
-        *,
-        echo: bool = False,  # noqa: ARG002
-        init: bool = False,  # noqa: ARG002
-    ) -> dict:
-        txt = target.text or {}
-        return self._panel.hwc_text(
-            target.hwcid,
-            text1=f"{mixer.gain_to_db(value): 5.1f}",
-            **txt,
-        )
-
     async def _send(self, messages: list[dict]) -> None:
         batched = self._panel.batch_hwc(messages)
         if batched is not None:
@@ -592,7 +613,7 @@ class PanelController(ChangeHandler):
                     )
                     continue
                 echo = origin is not None and str(target.hwcid) == origin
-                msg = handler(target, value, echo=echo, init=init)
+                msg = handler.build(target, value, echo=echo, init=init)
                 if msg:
                     messages.append(msg)
         return messages
