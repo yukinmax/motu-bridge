@@ -1,4 +1,4 @@
-"""Panel tapers, control and feedback maps, and the panel ↔ MOTU change
+"""Panel tapers, control and feedback maps, and the panel-MOTU change
 controllers (feeds.ChangeHandler).
 
 MotuController writes panel input through the shared mixer.MixerService.
@@ -42,7 +42,7 @@ OVERRIDE_DISABLED = -1.0
 MIN_DB = -120
 MAX_DB = 12
 
-# Panel raw ↔ MOTU dB.
+# Panel raw and MOTU dB.
 FADER_RANGE_MAPPING = (
     (0, -math.inf),
     ((1, 5), (MIN_DB, -60)),
@@ -58,7 +58,7 @@ _PATH_ROLE_RE = re.compile(r"(\w+)/?(\d*)$")
 
 
 def _segments(mapping: tuple, *, reverse: bool = False) -> tuple:
-    """Point (src, dst) or range ((lo, hi), (dst_lo, dst_hi)) → segments."""
+    """Expand a point (src, dst) or range ((lo, hi), (dst_lo, dst_hi)) to segments."""
     out = []
     for src, dst in mapping:
         if not isinstance(src, tuple):
@@ -136,7 +136,7 @@ def kind_from_name(name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class BindingConfig:
-    """Resolved HWC → MOTU binding. Optional fields are role-specific."""
+    """Resolved HWC-to-MOTU binding. Optional fields are role-specific."""
 
     path: str
     role: str
@@ -155,7 +155,6 @@ class BindingConfig:
 class FeedbackTarget:
     """Normalized feedback target. Built once from the raw table."""
 
-    # TODO: Infer kind from the panel topology
     kind: str
     hwcid: int
     mode: dict | None = None
@@ -164,14 +163,13 @@ class FeedbackTarget:
     text: dict | None = None
     channels: tuple[int, ...] | None = None
     pre_fader: bool = True
-    # TODO: Infer fader_path and mute_path from channels
     fader_path: str | None = None
     mute_path: str | None = None
     audio_meter: dict | None = None
 
 
 class _Map(Mapping):
-    """Read-only key → value mapping. Subclasses only implement from_raw."""
+    """Read-only key-to-value mapping. Subclasses only implement from_raw."""
 
     def __init__(self, bindings: Mapping) -> None:
         self._bindings = dict(bindings)
@@ -187,7 +185,7 @@ class _Map(Mapping):
 
 
 class ControlMap(_Map):
-    """hwcid → BindingConfig (roles resolved once at load)."""
+    """Maps hwcid to BindingConfig (roles resolved once at load)."""
 
     def __getitem__(self, key: str | int) -> BindingConfig:
         return self._bindings[str(key)]
@@ -212,7 +210,7 @@ class ControlMap(_Map):
 
 
 class FeedbackMap(_Map):
-    """MOTU path → tuple of feedback targets."""
+    """Maps MOTU path to a tuple of feedback targets."""
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Mapping[str, Any]]) -> FeedbackMap:
@@ -240,28 +238,21 @@ class FeedbackMap(_Map):
         return cls(out)
 
 
-class MotuController(ChangeHandler):
-    """Panel HWC → MOTU mixer, through the shared MixerService."""
+class _BestEffortMixer:
+    """Mixer reads, writes and toggles that log MixerError instead of raising."""
 
-    def __init__(self, control_map: ControlMap, service: mixer.MixerService) -> None:
-        self._map = control_map
-        self._mixer = service
-        self._role_handlers = {
-            "send": self._handle_send,
-            "mute": self._handle_mute,
-            "solo": self._handle_solo,
-            "override": self._handle_override,
-        }
+    def __init__(self, service: mixer.MixerService) -> None:
+        self._service = service
 
-    def _read(self, path: str) -> Any | None:
+    def read(self, path: str) -> Any | None:
         """The current value at path, or None (logged) if it can't be read."""
         try:
-            return self._mixer.read(path).value
+            return self._service.read(path).value
         except mixer.MixerError as e:
             logger.warning("Unable to read path %s: %s", path, e)
             return None
 
-    async def _write(
+    async def write(
         self,
         path: str,
         value: object,
@@ -270,45 +261,35 @@ class MotuController(ChangeHandler):
         origin: str | None = None,
     ) -> None:
         try:
-            await self._mixer.write(path, value, scale, origin=origin)
+            await self._service.write(path, value, scale, origin=origin)
         except mixer.MixerError as e:
             log = logger.debug if isinstance(e, mixer.Unavailable) else logger.warning
             log("Unable to set path %s to %s: %s", path, value, e)
 
-    async def _toggle(self, path: str, *, origin: str | None = None) -> None:
+    async def toggle(self, path: str, *, origin: str | None = None) -> None:
         try:
-            await self._mixer.toggle(path, origin=origin)
+            await self._service.toggle(path, origin=origin)
         except mixer.MixerError as e:
             log = logger.debug if isinstance(e, mixer.Unavailable) else logger.warning
             log("Unable to toggle path %s: %s", path, e)
 
-    @override
-    async def on_change(
-        self, data: dict, *, feed: str, origin: str | None = None
-    ) -> None:
-        if feed != FEED_PANEL_EVENTS:
-            logger.debug("MotuController: ignore feed=%s", feed)
-            return
-        await self.process_hwc(data["hwcid"], data["value"])
 
-    async def process_hwc(self, hwcid: str | int, value: str) -> None:
-        """Apply one normalized HWC value ('Down' / 'Up' / fader level)."""
-        # TODO: Prepare to handle 'Up' values as well.
-        cfg = self._map.get(hwcid)
-        if cfg is None:
-            logger.debug("hwcid %s is not mapped", hwcid)
-            return
-        logger.debug("hwcid %s value=%r role=%s", hwcid, value, cfg.role)
+class ControlHandler(Protocol):
+    """Applies one panel control value to a binding."""
 
-        handler = self._role_handlers.get(cfg.role)
-        if handler is None:
-            logger.debug("Unhandled role %s for hwcid %s", cfg.role, hwcid)
-            return
-        await handler(cfg, value, hwcid)
+    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None: ...
+
+
+class SendControlHandler(ControlHandler):
+    """Sets a send level from a fader position, or toggles between the default
+    level and unity on a button press."""
+
+    def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
+        self._best_effort_mixer = best_effort_mixer
 
     def _toggled_level(self, cfg: BindingConfig) -> float | None:
         """Next linear gain: toggles between the default level and unity."""
-        current = self._read(cfg.path)
+        current = self._best_effort_mixer.read(cfg.path)
         if current is None:
             return None
         if cfg.default_level_db is None:
@@ -321,51 +302,118 @@ class MotuController(ChangeHandler):
         )
         return default if current != default else 1.0
 
-    async def _handle_send(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
+    @override
+    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
         try:
-            position = int(v)
+            position = int(value)
         except ValueError:
-            if v != "Down":
+            if value != "Down":
                 return
             level = self._toggled_level(cfg)
             if level is not None:
-                await self._write(
-                    cfg.path, level, mixer.LINEAR_SCALE_NAME, origin=str(hwcid)
+                await self._best_effort_mixer.write(
+                    cfg.path, level, mixer.LINEAR_SCALE_NAME, origin=origin
                 )
             return
-        await self._write(cfg.path, position, FADER_SCALE_NAME, origin=str(hwcid))
+        await self._best_effort_mixer.write(
+            cfg.path, position, FADER_SCALE_NAME, origin=origin
+        )
 
-    async def _handle_mute(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
-        if v != "Down":
-            return
-        await self._toggle(cfg.path, origin=str(hwcid))
 
-    async def _handle_solo(self, cfg: BindingConfig, v: str, hwcid: str | int) -> None:
-        if v != "Down":
+class MuteControlHandler(ControlHandler):
+    """Toggles the bound mute path on a button press."""
+
+    def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
+        self._best_effort_mixer = best_effort_mixer
+
+    @override
+    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+        if value != "Down":
             return
-        override = self._read(OVERRIDE_PATH)
+        await self._best_effort_mixer.toggle(cfg.path, origin=origin)
+
+
+class SoloControlHandler(ControlHandler):
+    """Solos the bound path on a button press while override is active,
+    toggles it otherwise, and turns override off."""
+
+    def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
+        self._best_effort_mixer = best_effort_mixer
+
+    @override
+    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+        if value != "Down":
+            return
+        override = self._best_effort_mixer.read(OVERRIDE_PATH)
         if override is not None and override != OVERRIDE_DISABLED:
-            await self._write(cfg.path, True, origin=str(hwcid))
+            await self._best_effort_mixer.write(cfg.path, True, origin=origin)
         else:
-            await self._toggle(cfg.path, origin=str(hwcid))
-        await self._write(OVERRIDE_PATH, OVERRIDE_DISABLED, origin=str(hwcid))
+            await self._best_effort_mixer.toggle(cfg.path, origin=origin)
+        await self._best_effort_mixer.write(
+            OVERRIDE_PATH, OVERRIDE_DISABLED, origin=origin
+        )
 
-    async def _handle_override(
-        self, cfg: BindingConfig, v: str, hwcid: str | int
-    ) -> None:
-        if v != "Down":
+
+class OverrideControlHandler(ControlHandler):
+    """Switches the bound path between its override value and off on a button
+    press."""
+
+    def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
+        self._best_effort_mixer = best_effort_mixer
+
+    @override
+    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+        if value != "Down":
             return
         if cfg.override_value is None:
             logger.warning("Missing override_index for %s", cfg.path)
             return
-        current = self._read(cfg.path)
+        current = self._best_effort_mixer.read(cfg.path)
         if current is None:
             return
         if current == cfg.override_value:
-            value = OVERRIDE_DISABLED
+            override_value = OVERRIDE_DISABLED
         else:
-            value = cfg.override_value
-        await self._write(cfg.path, value, origin=str(hwcid))
+            override_value = cfg.override_value
+        await self._best_effort_mixer.write(cfg.path, override_value, origin=origin)
+
+
+class MotuController(ChangeHandler):
+    """Panel HWC to MOTU mixer, through the shared MixerService."""
+
+    def __init__(self, control_map: ControlMap, service: mixer.MixerService) -> None:
+        self._control_map = control_map
+        best_effort_mixer = _BestEffortMixer(service)
+        self._role_handlers: dict[str, ControlHandler] = {
+            "send": SendControlHandler(best_effort_mixer),
+            "mute": MuteControlHandler(best_effort_mixer),
+            "solo": SoloControlHandler(best_effort_mixer),
+            "override": OverrideControlHandler(best_effort_mixer),
+        }
+
+    @override
+    async def on_change(
+        self, data: dict, *, feed: str, origin: str | None = None
+    ) -> None:
+        if feed != FEED_PANEL_EVENTS:
+            logger.debug("MotuController: ignore feed=%s", feed)
+            return
+        await self.process_hwc(data["hwcid"], data["value"])
+
+    async def process_hwc(self, hwcid: str | int, value: str) -> None:
+        """Apply one normalized HWC value ('Down' / 'Up' / fader level)."""
+        origin = str(hwcid)
+        cfg = self._control_map.get(origin)
+        if cfg is None:
+            logger.debug("hwcid %s is not mapped", hwcid)
+            return
+        logger.debug("hwcid %s value=%r role=%s", hwcid, value, cfg.role)
+
+        handler = self._role_handlers.get(cfg.role)
+        if handler is None:
+            logger.debug("Unhandled role %s for hwcid %s", cfg.role, hwcid)
+            return
+        await handler.handle(cfg, value, origin=origin)
 
 
 class Feedback(Protocol):
@@ -478,7 +526,7 @@ class DisplayFeedback(Feedback):
 
 
 class PanelController(ChangeHandler):
-    """MOTU → panel feedback.
+    """MOTU to panel feedback.
 
     Reads the datastore and meters, and sends feedback to the panel.
     """
@@ -493,7 +541,7 @@ class PanelController(ChangeHandler):
         fader_scale: mixer.LevelScale,
         meter_scale: mixer.LevelScale,
     ) -> None:
-        self._map = feedback_map
+        self._feedback_map = feedback_map
         self._panel = panel
         self._ds = datastore
         self._ms = meters
@@ -512,7 +560,7 @@ class PanelController(ChangeHandler):
     def _meter_targets(self) -> tuple[FeedbackTarget, ...]:
         return tuple(
             target
-            for target in (self._map.get("mix/level") or ())
+            for target in (self._feedback_map.get("mix/level") or ())
             if target.kind == "meter"
         )
 
@@ -542,7 +590,7 @@ class PanelController(ChangeHandler):
         one write."""
         dd = {}
         resend_meters = False
-        for path, targets in self._map.items():
+        for path, targets in self._feedback_map.items():
             targets = [target for target in targets if target.hwcid in hwcids]
             if not targets:
                 continue
@@ -579,7 +627,6 @@ class PanelController(ChangeHandler):
     async def _process_data_feedback(
         self, d: dict, *, origin: str | None = None
     ) -> None:
-        # TODO: Consider waking the panel
         await self._send(self._live_feedback(self._data_feedback(d, origin=origin)))
 
     def _data_feedback(
@@ -597,7 +644,7 @@ class PanelController(ChangeHandler):
         for path, value in d.items():
             if path.rsplit("/", 1)[-1] in ("mute", "fader", "send"):
                 self._update_meter_multiplier_for_path(path)
-            mapping = self._map.get(path)
+            mapping = self._feedback_map.get(path)
             if mapping is None:
                 logger.debug("path %s is not mapped", path)
                 continue
@@ -648,7 +695,7 @@ class PanelController(ChangeHandler):
             return None
 
     def _meter_level_to_raw(self, value: int, *, multiplier: float = 1.0) -> int:
-        """Meter sample (0 to METER_SCALE) → panel raw."""
+        """Convert a meter sample (0 to METER_SCALE) to panel raw."""
         return int(self._meter_scale.from_gain(value * multiplier / motu.METER_SCALE))
 
     def _get_meter_multiplier(self, target: FeedbackTarget) -> float:
