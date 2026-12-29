@@ -73,15 +73,15 @@ control_map = {
     },
     "63.4": {
         "path": "mix/chan/0/matrix/aux/0/send",
-        "default_level": -5.0,
+        "default_level_db": -5.0,
     },
     "66.4": {
         "path": "mix/chan/2/matrix/aux/0/send",
-        "default_level": -10.0,
+        "default_level_db": -10.0,
     },
     "69.4": {
         "path": "mix/chan/4/matrix/aux/0/send",
-        "default_level": -20.0,
+        "default_level_db": -20.0,
     },
     "72.4": {
         "path": "mix/chan/6/matrix/aux/0/send",
