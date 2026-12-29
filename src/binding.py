@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 import time
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, fields
+from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, override
+from typing import TYPE_CHECKING, Any, Protocol, assert_never, override
 
 if TYPE_CHECKING:
     import raw_panel
@@ -53,8 +53,6 @@ METER_RANGE_MAPPING = (
     (0, -math.inf),
     ((1, 1000), (-60, MAX_DB)),
 )
-
-_PATH_ROLE_RE = re.compile(r"(\w+)/?(\d*)$")
 
 
 def _segments(mapping: tuple, *, reverse: bool = False) -> tuple:
@@ -109,15 +107,31 @@ FADER_SCALES: Mapping[str, mixer.LevelScale] = MappingProxyType(
 )
 
 
-def role_from_path(path: str) -> str:
-    """Infer control role from the last MOTU path segment."""
-    m = _PATH_ROLE_RE.search(path)
-    if not m:
-        return "unknown"
-    name = m.group(1)
-    if name in ("send", "fader"):
-        return "send"
-    return name
+class ControlRole(StrEnum):
+    """The action a panel control applies to a MOTU path."""
+
+    LEVEL = "level"
+    MUTE = "mute"
+    SOLO = "solo"
+    MONITOR_OVERRIDE = "monitor_override"
+
+
+_ROLE_BY_SEGMENT: dict[str, ControlRole] = {
+    "send": ControlRole.LEVEL,
+    "fader": ControlRole.LEVEL,
+    "mute": ControlRole.MUTE,
+    "solo": ControlRole.SOLO,
+    "override": ControlRole.MONITOR_OVERRIDE,
+}
+
+
+def role_from_path(path: str) -> ControlRole:
+    """Infers the control role from the last MOTU path segment. Raises
+    ValueError if the segment names no known role."""
+    role = _ROLE_BY_SEGMENT.get(path.rsplit("/", 1)[-1])
+    if role is None:
+        raise ValueError(f"Unknown control role for path {path!r}")
+    return role
 
 
 def kind_from_name(name: str) -> str:
@@ -135,20 +149,85 @@ def kind_from_name(name: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class BindingConfig:
-    """Resolved HWC-to-MOTU binding. Optional fields are role-specific."""
+class LevelBinding:
+    """A level binding, with the level a button press toggles to."""
 
     path: str
-    role: str
     default_level_db: float | None = None
-    override_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MuteBinding:
+    """A mute binding."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class SoloBinding:
+    """A solo binding."""
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class MonitorOverrideBinding:
+    """A monitor override binding, with the override index it selects."""
+
+    path: str
+    override_index: int
 
     @property
-    def override_value(self) -> float | None:
-        """OVERRIDE_BASE + index, or None when the index is not set."""
-        if self.override_index is None:
-            return None
+    def override_value(self) -> float:
+        """OVERRIDE_BASE + index."""
         return OVERRIDE_BASE + float(self.override_index)
+
+
+type ControlBinding = LevelBinding | MuteBinding | SoloBinding | MonitorOverrideBinding
+
+
+def _build_control_binding(
+    hwcid: str, role: ControlRole, entry: Mapping[str, Any]
+) -> ControlBinding:
+    """Builds the binding for a resolved role from one raw control map entry."""
+    path = entry["path"]
+    match role:
+        case ControlRole.LEVEL:
+            default = entry.get("default_level_db")
+            return LevelBinding(path, float(default) if default is not None else None)
+        case ControlRole.MUTE:
+            return MuteBinding(path)
+        case ControlRole.SOLO:
+            return SoloBinding(path)
+        case ControlRole.MONITOR_OVERRIDE:
+            override_index = entry.get("override_index")
+            if override_index is None:
+                raise ValueError(
+                    f"Missing override_index for hwcid {hwcid} (path {path!r})"
+                )
+            return MonitorOverrideBinding(path, int(override_index))
+        case _:
+            assert_never(role)
+
+
+def _control_binding_from_raw(hwcid: str, entry: Mapping[str, Any]) -> ControlBinding:
+    """Builds the control binding for one raw control map entry, rejecting keys
+    the binding has no field for."""
+    if "role" in entry:
+        raw_role = entry["role"]
+        try:
+            role = ControlRole(raw_role)
+        except ValueError:
+            raise ValueError(
+                f"Unknown control role {raw_role!r} for hwcid {hwcid}"
+            ) from None
+    else:
+        role = role_from_path(entry["path"])
+    binding = _build_control_binding(hwcid, role, entry)
+    unexpected = entry.keys() - {"role"} - {f.name for f in fields(binding)}
+    if unexpected:
+        raise ValueError(f"Unexpected keys {sorted(unexpected)} for hwcid {hwcid}")
+    return binding
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,48 +247,39 @@ class FeedbackTarget:
     audio_meter: dict | None = None
 
 
-class _Map(Mapping):
+class _Map[K, V](Mapping[K, V]):
     """Read-only key-to-value mapping. Subclasses only implement from_raw."""
 
-    def __init__(self, bindings: Mapping) -> None:
-        self._bindings = dict(bindings)
+    def __init__(self, entries: Mapping[K, V]) -> None:
+        self._entries = dict(entries)
 
-    def __getitem__(self, key: str):
-        return self._bindings[key]
+    def __getitem__(self, key: K) -> V:
+        return self._entries[key]
 
-    def __iter__(self):
-        return iter(self._bindings)
+    def __iter__(self) -> Iterator[K]:
+        return iter(self._entries)
 
     def __len__(self) -> int:
-        return len(self._bindings)
+        return len(self._entries)
 
 
-class ControlMap(_Map):
-    """Maps hwcid to BindingConfig (roles resolved once at load)."""
+class ControlMap(_Map[str, ControlBinding]):
+    """Maps hwcid to its control binding (roles resolved once at load)."""
 
-    def __getitem__(self, key: str | int) -> BindingConfig:
-        return self._bindings[str(key)]
+    def __getitem__(self, key: str | int) -> ControlBinding:
+        return self._entries[str(key)]
 
     @classmethod
     def from_raw(cls, raw: Mapping[str, Mapping[str, Any]]) -> ControlMap:
-        out: dict[str, BindingConfig] = {}
-        for hwcid, entry in raw.items():
-            path = entry["path"]
-            role = entry.get("role") or role_from_path(path)
-            default = entry.get("default_level")
-            override_index = entry.get("override_index")
-            out[str(hwcid)] = BindingConfig(
-                path=path,
-                role=role,
-                default_level_db=(float(default) if default is not None else None),
-                override_index=(
-                    int(override_index) if override_index is not None else None
-                ),
-            )
-        return cls(out)
+        return cls(
+            {
+                str(hwcid): _control_binding_from_raw(hwcid, entry)
+                for hwcid, entry in raw.items()
+            }
+        )
 
 
-class FeedbackMap(_Map):
+class FeedbackMap(_Map[str, tuple[FeedbackTarget, ...]]):
     """Maps MOTU path to a tuple of feedback targets."""
 
     @classmethod
@@ -274,20 +344,20 @@ class _BestEffortMixer:
             log("Unable to toggle path %s: %s", path, e)
 
 
-class ControlHandler(Protocol):
+class ControlHandler[B: ControlBinding](Protocol):
     """Applies one panel control value to a binding."""
 
-    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None: ...
+    async def handle(self, cfg: B, value: str, *, origin: str) -> None: ...
 
 
-class SendControlHandler(ControlHandler):
-    """Sets a send level from a fader position, or toggles between the default
+class LevelControlHandler(ControlHandler[LevelBinding]):
+    """Sets a level from a fader position, or toggles between the default
     level and unity on a button press."""
 
     def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
         self._best_effort_mixer = best_effort_mixer
 
-    def _toggled_level(self, cfg: BindingConfig) -> float | None:
+    def _toggled_level(self, cfg: LevelBinding) -> float | None:
         """Next linear gain: toggles between the default level and unity."""
         current = self._best_effort_mixer.read(cfg.path)
         if current is None:
@@ -303,7 +373,7 @@ class SendControlHandler(ControlHandler):
         return default if current != default else 1.0
 
     @override
-    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+    async def handle(self, cfg: LevelBinding, value: str, *, origin: str) -> None:
         try:
             position = int(value)
         except ValueError:
@@ -320,20 +390,20 @@ class SendControlHandler(ControlHandler):
         )
 
 
-class MuteControlHandler(ControlHandler):
+class MuteControlHandler(ControlHandler[MuteBinding]):
     """Toggles the bound mute path on a button press."""
 
     def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
         self._best_effort_mixer = best_effort_mixer
 
     @override
-    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+    async def handle(self, cfg: MuteBinding, value: str, *, origin: str) -> None:
         if value != "Down":
             return
         await self._best_effort_mixer.toggle(cfg.path, origin=origin)
 
 
-class SoloControlHandler(ControlHandler):
+class SoloControlHandler(ControlHandler[SoloBinding]):
     """Solos the bound path on a button press while override is active,
     toggles it otherwise, and turns override off."""
 
@@ -341,7 +411,7 @@ class SoloControlHandler(ControlHandler):
         self._best_effort_mixer = best_effort_mixer
 
     @override
-    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+    async def handle(self, cfg: SoloBinding, value: str, *, origin: str) -> None:
         if value != "Down":
             return
         override = self._best_effort_mixer.read(OVERRIDE_PATH)
@@ -354,19 +424,18 @@ class SoloControlHandler(ControlHandler):
         )
 
 
-class OverrideControlHandler(ControlHandler):
-    """Switches the bound path between its override value and off on a button
-    press."""
+class MonitorOverrideControlHandler(ControlHandler[MonitorOverrideBinding]):
+    """Switches the monitor between the bound override value and off on a
+    button press."""
 
     def __init__(self, best_effort_mixer: _BestEffortMixer) -> None:
         self._best_effort_mixer = best_effort_mixer
 
     @override
-    async def handle(self, cfg: BindingConfig, value: str, *, origin: str) -> None:
+    async def handle(
+        self, cfg: MonitorOverrideBinding, value: str, *, origin: str
+    ) -> None:
         if value != "Down":
-            return
-        if cfg.override_value is None:
-            logger.warning("Missing override_index for %s", cfg.path)
             return
         current = self._best_effort_mixer.read(cfg.path)
         if current is None:
@@ -384,11 +453,11 @@ class MotuController(ChangeHandler):
     def __init__(self, control_map: ControlMap, service: mixer.MixerService) -> None:
         self._control_map = control_map
         best_effort_mixer = _BestEffortMixer(service)
-        self._role_handlers: dict[str, ControlHandler] = {
-            "send": SendControlHandler(best_effort_mixer),
-            "mute": MuteControlHandler(best_effort_mixer),
-            "solo": SoloControlHandler(best_effort_mixer),
-            "override": OverrideControlHandler(best_effort_mixer),
+        self._control_handlers: dict[type[ControlBinding], ControlHandler[Any]] = {
+            LevelBinding: LevelControlHandler(best_effort_mixer),
+            MuteBinding: MuteControlHandler(best_effort_mixer),
+            SoloBinding: SoloControlHandler(best_effort_mixer),
+            MonitorOverrideBinding: MonitorOverrideControlHandler(best_effort_mixer),
         }
 
     @override
@@ -407,13 +476,8 @@ class MotuController(ChangeHandler):
         if cfg is None:
             logger.debug("hwcid %s is not mapped", hwcid)
             return
-        logger.debug("hwcid %s value=%r role=%s", hwcid, value, cfg.role)
-
-        handler = self._role_handlers.get(cfg.role)
-        if handler is None:
-            logger.debug("Unhandled role %s for hwcid %s", cfg.role, hwcid)
-            return
-        await handler.handle(cfg, value, origin=origin)
+        logger.debug("hwcid %s value=%r binding=%r", hwcid, value, cfg)
+        await self._control_handlers[type(cfg)].handle(cfg, value, origin=origin)
 
 
 class Feedback(Protocol):
@@ -591,10 +655,10 @@ class PanelController(ChangeHandler):
         dd = {}
         resend_meters = False
         for path, targets in self._feedback_map.items():
-            targets = [target for target in targets if target.hwcid in hwcids]
-            if not targets:
+            selected = [target for target in targets if target.hwcid in hwcids]
+            if not selected:
                 continue
-            if any(target.kind == "meter" for target in targets):
+            if any(target.kind == "meter" for target in selected):
                 if self._ms.levels is None:
                     logger.warning("Path %s is not available", path)
                 else:
@@ -639,7 +703,6 @@ class PanelController(ChangeHandler):
     ) -> list[dict]:
         """The panel messages for a datastore diff, for the controls in hwcids
         or for all of them."""
-        # TODO: Only change display text during feedback init
         messages = []
         for path, value in d.items():
             if path.rsplit("/", 1)[-1] in ("mute", "fader", "send"):
@@ -752,7 +815,6 @@ class PanelController(ChangeHandler):
     def _meter_feedback(self, *, hwcids: Collection[int] | None = None) -> list[dict]:
         """The panel messages for the newest meter levels, for the meters in
         hwcids or for all of them."""
-        # TODO: Only send audio_meter during feedback init
         level_samples = self._ms.levels
         if level_samples is None:
             return []

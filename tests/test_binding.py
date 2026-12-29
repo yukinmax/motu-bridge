@@ -1,4 +1,4 @@
-"""Panel tapers, binding maps and the panel ↔ MOTU controllers."""
+"""Panel tapers, binding maps and the panel <-> MOTU controllers."""
 
 import asyncio
 import json
@@ -77,13 +77,81 @@ FEEDBACK = {
 }
 CONTROLS = {
     FADER_HWC: {"path": SEND_PATH},
-    TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
-    LOUD_TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": 20},
+    TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level_db": -5},
+    LOUD_TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level_db": 20},
     MUTE_BUTTON_HWC: {"path": MUTE_PATH},
     SOLO_BUTTON_HWC: {"path": SOLO_PATH},
     OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 0},
     OTHER_OVERRIDE_BUTTON_HWC: {"path": OVERRIDE_PATH, "override_index": 1},
 }
+
+
+# Invalid control map entries, with a pattern for the ValueError message.
+INVALID_CONTROLS = [
+    pytest.param(
+        {1: {"path": "mix/chan/0/matrix/pan"}},
+        "Unknown control role",
+        id="unknown-segment",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH + "/2"}},
+        "Unknown control role",
+        id="trailing-index",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "role": "knob"}},
+        "Unknown control role",
+        id="explicit-unknown-role",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "role": ""}},
+        "Unknown control role",
+        id="explicit-empty-role",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "role": None}},
+        "Unknown control role",
+        id="explicit-none-role",
+    ),
+    pytest.param(
+        {1: {"path": SEND_PATH, "role": "fader"}},
+        "Unknown control role",
+        id="explicit-fader",
+    ),
+    pytest.param(
+        {1: {"path": SEND_PATH, "role": "send"}},
+        "Unknown control role",
+        id="explicit-send",
+    ),
+    pytest.param(
+        {1: {"path": OVERRIDE_PATH, "role": "override", "override_index": 0}},
+        "Unknown control role",
+        id="explicit-override",
+    ),
+    pytest.param(
+        {1: {"path": OVERRIDE_PATH}}, "Missing override_index", id="override-index"
+    ),
+    pytest.param(
+        {1: {"path": SEND_PATH, "default_level": -5}},
+        r"Unexpected keys \['default_level'\]",
+        id="old-default-level",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "override_index": 0}},
+        r"Unexpected keys \['override_index'\]",
+        id="override-index-on-mute",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "default_level_db": -5}},
+        r"Unexpected keys \['default_level_db'\]",
+        id="default-level-db-on-mute",
+    ),
+    pytest.param(
+        {1: {"path": MUTE_PATH, "color": "red"}},
+        r"Unexpected keys \['color'\]",
+        id="unknown-key",
+    ),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -137,10 +205,11 @@ def test_taper_round_trip():
 @pytest.mark.parametrize(
     ("path", "role"),
     [
-        pytest.param(SEND_PATH, "send", id="send"),
-        pytest.param("mix/main/0/matrix/fader", "send", id="fader"),
+        pytest.param(SEND_PATH, "level", id="send"),
+        pytest.param("mix/main/0/matrix/fader", "level", id="fader"),
         pytest.param(MUTE_PATH, "mute", id="mute"),
-        pytest.param(OVERRIDE_PATH, "override", id="override"),
+        pytest.param(SOLO_PATH, "solo", id="solo"),
+        pytest.param(OVERRIDE_PATH, "monitor_override", id="override"),
     ],
 )
 def test_role_from_path(path, role):
@@ -166,22 +235,50 @@ def test_control_map_from_raw():
     controls = binding.ControlMap.from_raw(
         {
             13: {"path": SEND_PATH},
-            TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level": -5},
+            TOGGLED_LEVEL_HWC: {"path": SEND_PATH, "default_level_db": -5},
             "80.1": {"path": OVERRIDE_PATH, "override_index": 2},
         }
     )
     assert dict(controls) == {
-        "13": binding.BindingConfig(SEND_PATH, "send"),
-        TOGGLED_LEVEL_HWC: binding.BindingConfig(
-            SEND_PATH, "send", default_level_db=-5.0
-        ),
-        "80.1": binding.BindingConfig(OVERRIDE_PATH, "override", override_index=2),
+        "13": binding.LevelBinding(SEND_PATH),
+        TOGGLED_LEVEL_HWC: binding.LevelBinding(SEND_PATH, default_level_db=-5.0),
+        "80.1": binding.MonitorOverrideBinding(OVERRIDE_PATH, override_index=2),
     }
     assert controls["80.1"].override_value == binding.OVERRIDE_BASE + 2
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(
+            {1: {"path": MUTE_PATH, "role": "level"}},
+            binding.LevelBinding(MUTE_PATH),
+            id="overrides-inferred-role",
+        ),
+        pytest.param(
+            {1: {"path": "mix/chan/0/matrix/pan", "role": "mute"}},
+            binding.MuteBinding("mix/chan/0/matrix/pan"),
+            id="path-without-inferred-role",
+        ),
+        pytest.param(
+            {1: {"path": MUTE_PATH, "role": "level", "default_level_db": -5}},
+            binding.LevelBinding(MUTE_PATH, -5.0),
+            id="role-specific-key",
+        ),
+    ],
+)
+def test_control_map_from_raw_uses_an_explicit_role(raw, expected):
+    assert dict(binding.ControlMap.from_raw(raw)) == {"1": expected}
+
+
+@pytest.mark.parametrize(("raw", "message"), INVALID_CONTROLS)
+def test_control_map_from_raw_rejects_an_invalid_entry(raw, message):
+    with pytest.raises(ValueError, match=message):
+        binding.ControlMap.from_raw(raw)
+
+
 # ---------------------------------------------------------------------------
-# Panel ↔ MOTU
+# Panel <-> MOTU
 # ---------------------------------------------------------------------------
 
 

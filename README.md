@@ -181,7 +181,7 @@ Hypercorn is configured through `src/hypercorn_config.py` (`--config file:hyperc
 
 ### Panel layout
 
-The panel layout is defined by two tables in `src/mappings.py`: `control_map` maps panel hardware controls to MOTU datastore paths (with an optional `default_level` and `override_index`), and `feedback_map` maps MOTU paths back to the panel's buttons, faders, displays and meters (`hwcid`, `mode`, `color`, `text`, `channels`, `pre_fader`, `fader_path`, `mute_path` and `audio_meter`).
+The panel layout is defined by two tables in `src/mappings.py`: `control_map` maps panel hardware controls to MOTU datastore paths (with an optional `default_level_db` and `override_index`; an optional `role` of `level`, `mute`, `solo` or `monitor_override` overrides the role inferred from the path's last segment), and `feedback_map` maps MOTU paths back to the panel's buttons, faders, displays and meters (`hwcid`, `mode`, `color`, `text`, `channels`, `pre_fader`, `fader_path`, `mute_path` and `audio_meter`).
 
 ## Running
 
